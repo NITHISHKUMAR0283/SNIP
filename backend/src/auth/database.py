@@ -1,7 +1,20 @@
-from sqlalchemy import String, ForeignKey, Integer, Boolean, DateTime, Text, UniqueConstraint
-from sqlalchemy.orm import Mapped, mapped_column, DeclarativeBase, relationship
+from sqlalchemy import String, ForeignKey, Integer, Boolean, DateTime, Text, UniqueConstraint , create_engine
+from sqlalchemy.orm import Mapped, mapped_column, DeclarativeBase, relationship , sessionmaker
 from sqlalchemy.sql import func
+from datetime import datetime
 
+
+SQLALCHEMY_DATABASE_URL = "postgresql://postgres:ASNRangusumathi%402006@localhost:5432/snip"
+
+engine = create_engine(SQLALCHEMY_DATABASE_URL)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
 
 class Base(DeclarativeBase):
     pass
@@ -17,7 +30,7 @@ class User(Base):
     role_id:Mapped[int] = mapped_column(ForeignKey("roles.role_id"),nullable=False)
     is_active:Mapped[bool] = mapped_column(Boolean,default=True)
     disabled_reason:Mapped[str] = mapped_column(Text,nullable=True)
-    created_at:Mapped[DateTime] = mapped_column(DateTime(timezone=True),server_default=func.now())
+    created_at:Mapped[datetime] = mapped_column(DateTime(timezone=True),server_default=func.now())
 
     tenant = relationship("Tenant",back_populates="users")
     role = relationship("Role",back_populates="users")
@@ -33,7 +46,7 @@ class Tenant(Base):
     tenant_name:Mapped[str] = mapped_column(String(100),unique=True,nullable=False)
     email_domain:Mapped[str] = mapped_column(String(100),unique=True,nullable=False)
     is_active:Mapped[bool] = mapped_column(Boolean,default=True)
-    created_at:Mapped[DateTime] = mapped_column(DateTime(timezone=True),server_default=func.now())
+    created_at:Mapped[datetime] = mapped_column(DateTime(timezone=True),server_default=func.now())
 
     users = relationship("User",back_populates="tenant")
     password_policy = relationship("PasswordPolicy",back_populates="tenant",uselist=False)
@@ -48,8 +61,8 @@ class Authentication(Base):
     hashed_pass:Mapped[str] = mapped_column(String(255),nullable=False)
     is_temporary_password:Mapped[bool] = mapped_column(Boolean,default=False)
     must_change_password:Mapped[bool] = mapped_column(Boolean,default=False)
-    password_expires_at:Mapped[DateTime] = mapped_column(DateTime(timezone=True),nullable=True)
-    password_changed_at:Mapped[DateTime] = mapped_column(DateTime(timezone=True),nullable=True)
+    password_expires_at:Mapped[datetime] = mapped_column(DateTime(timezone=True),nullable=True)
+    password_changed_at:Mapped[datetime] = mapped_column(DateTime(timezone=True),nullable=True)
 
     user = relationship("User",back_populates="authentication")
 
@@ -94,7 +107,7 @@ class UserMFA(Base):
     mfa_type:Mapped[str] = mapped_column(String(50),nullable=False)
     secret_encrypted:Mapped[str] = mapped_column(String(255),nullable=False)
     is_enabled:Mapped[bool] = mapped_column(Boolean,default=False)
-    verified_at:Mapped[DateTime] = mapped_column(DateTime(timezone=True),nullable=True)
+    verified_at:Mapped[datetime] = mapped_column(DateTime(timezone=True),nullable=True)
 
     user = relationship("User",back_populates="mfa")
 
@@ -105,9 +118,9 @@ class RefreshToken(Base):
     token_id:Mapped[int] = mapped_column(Integer,primary_key=True)
     user_id:Mapped[int] = mapped_column(ForeignKey("users.user_id"),nullable=False)
     token_hash:Mapped[str] = mapped_column(String(255),nullable=False)
-    created_at:Mapped[DateTime] = mapped_column(DateTime(timezone=True),server_default=func.now())
-    expires_at:Mapped[DateTime] = mapped_column(DateTime(timezone=True),nullable=False)
-    revoked_at:Mapped[DateTime] = mapped_column(DateTime(timezone=True),nullable=True)
+    created_at:Mapped[datetime] = mapped_column(DateTime(timezone=True),server_default=func.now())
+    expires_at:Mapped[datetime] = mapped_column(DateTime(timezone=True),nullable=False)
+    revoked_at:Mapped[datetime] = mapped_column(DateTime(timezone=True),nullable=True)
 
     user = relationship("User",back_populates="refresh_tokens")
 
@@ -122,7 +135,7 @@ class AuditLog(Base):
     target_user_id:Mapped[int] = mapped_column(ForeignKey("users.user_id"),nullable=True)
     reason:Mapped[str] = mapped_column(Text,nullable=True)
     ip_address:Mapped[str] = mapped_column(String(50),nullable=True)
-    created_at:Mapped[DateTime] = mapped_column(DateTime(timezone=True),server_default=func.now())
+    created_at:Mapped[datetime] = mapped_column(DateTime(timezone=True),server_default=func.now())
 
 class PasswordPolicy(Base):
     __tablename__ = "password_policies"
