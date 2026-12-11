@@ -33,6 +33,7 @@ class User(Base):
     created_at:Mapped[datetime] = mapped_column(DateTime(timezone=True),server_default=func.now())
     hashed_pass:Mapped[str] = mapped_column(String(255),nullable=False)
     must_change_password:Mapped[bool] = mapped_column(Boolean,nullable=False,default=False,server_default="false",)
+    status:Mapped[str] = mapped_column(String(30),nullable=False , default="INVITED")
 
     tenant = relationship("Tenant",back_populates="users")
     role = relationship("Role",back_populates="users")

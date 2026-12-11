@@ -1,0 +1,27 @@
+Database migrations for the SNIP backend.
+
+Run these commands from the `backend` directory:
+
+1. Update the SQLAlchemy models in `src/auth/database.py`.
+2. Generate a migration:
+
+   ```powershell
+   python -m alembic revision --autogenerate -m "describe the schema change"
+   ```
+
+3. Review the generated file in `migrations/versions/` before applying it.
+4. Apply migrations:
+
+   ```powershell
+   python -m alembic upgrade head
+   ```
+
+Check the current migration revision with:
+
+```powershell
+python -m alembic current
+```
+
+Autogenerate compares the models with the connected database. Review every
+generated migration, especially drops, renames, and changes to non-nullable
+columns. Do not apply a migration until its effect on existing data is clear.
