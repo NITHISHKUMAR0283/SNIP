@@ -1,4 +1,4 @@
-from fastapi import APIRouter,Depends, HTTPExceptions
+from fastapi import APIRouter, Depends, HTTPException
 from ..auth.database import User,get_db
 from ..schemas.users import UserCreate,UserResponse
 from sqlalchemy.orm import Session
