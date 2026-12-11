@@ -1,12 +1,13 @@
 from  fastapi import FastAPI  , Depends 
-from auth.database import engine , get_db , Base , Role, Tenant , User , engine 
+from src.auth.database import engine , get_db , Base , Role, Tenant , User , engine 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from src.routes import tenants
 
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI()
-
+app.include_router(tenants.router)
 
 @app.post("/tenants")
 def create_tenants(tenant_name:str,email_domain:str,db:Session=Depends(get_db)):
