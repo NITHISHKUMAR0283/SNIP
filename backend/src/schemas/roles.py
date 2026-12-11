@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class RoleCreate(BaseModel):
@@ -11,10 +11,8 @@ class RoleUpdate(BaseModel):
 
 
 class RoleResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     role_id: int
     tenant_id: int
     role_name: str
-
-    class Config:
-        orm_mode = True
-        from_attributes = True

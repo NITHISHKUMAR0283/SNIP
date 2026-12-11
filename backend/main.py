@@ -1,30 +1,26 @@
-from  fastapi import FastAPI  , Depends 
-from src.auth.database import engine , get_db , Base , Role, Tenant , User , engine 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
-from src.routes import login, roles, tenants, user
-from src.auth.dependencies import require_permission
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from src.auth.database import Base, engine
+from src.routes import admin, login, roles, tenants, user
+
 
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI()
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5500", "http://127.0.0.1:5500"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 app.include_router(tenants.router)
 app.include_router(login.router)
 app.include_router(roles.router)
 app.include_router(user.router)
+app.include_router(admin.router)
 
 
-@app.post("/tenants")
-def create_tenants(tenant_name:str,email_domain:str,db:Session=Depends(get_db)):
-    new_tenant = Tenant(tenant_name=tenant_name , email_domain = email_domain)
-    db.add(new_tenant)
-    db.commit()
-    db.refresh(new_tenant)
-    return new_tenant
-
-@app.get("/tenants")
-def get_tenants(db:Session=Depends(get_db)):
-    return db.scalars(select(Tenant)).all()
 @app.get("/")
 def home():
     return "Api is running successfully"

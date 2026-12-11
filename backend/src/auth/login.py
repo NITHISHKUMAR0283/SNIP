@@ -5,10 +5,16 @@ from pwdlib import PasswordHash
 from fastapi import Depends,HTTPException , status
 import os
 from pathlib import Path
+import secrets
+import string
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from src.auth.database import User, get_db
 
 JWT_SECRET_ENV = "JWT_SECRET"
 Algorithm = "HS256"
 Expiry = 5
+PASSWORD_CHANGE_EXPIRY = 10
 
 
 password_hash = PasswordHash.recommended()
@@ -37,23 +43,99 @@ def hash_pass(password:str):
 def verify_pass(hashed_pass:str, plain_pass:str):
     return password_hash.verify(plain_pass,hashed_pass)
 
+
+def generate_temporary_password() -> str:
+    symbols = "!@#$%_-"
+    password_chars = [
+        secrets.choice(string.ascii_uppercase),
+        secrets.choice(string.ascii_lowercase),
+        secrets.choice(string.digits),
+        secrets.choice(symbols),
+    ]
+    alphabet = string.ascii_letters + string.digits + symbols
+    password_chars.extend(secrets.choice(alphabet) for _ in range(16))
+    secrets.SystemRandom().shuffle(password_chars)
+    return "".join(password_chars)
+
+
 def create_access_token(data:dict):
     to_encode = data.copy()
     expire = datetime.now(timezone.utc)+timedelta(minutes=Expiry)
-    to_encode.update({"exp":expire})
+    to_encode.update({"exp":expire, "token_type": "access"})
     return jwt.encode(to_encode, _get_jwt_secret(), Algorithm)
 
-def get_curr_user(token:str = Depends(oauth_schema)):
+
+def create_password_change_token(user_id: int) -> str:
+    payload = {
+        "sub": str(user_id),
+        "purpose": "password_change",
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=PASSWORD_CHANGE_EXPIRY),
+    }
+    return jwt.encode(payload, _get_jwt_secret(), Algorithm)
+
+
+def _decode_token(token: str) -> dict:
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
     try:
-        payload = jwt.decode(token, _get_jwt_secret(), algorithms=[Algorithm])
-        user_id = payload.get("sub")
-        if user_id is None:
-            raise credentials_exception
-        return payload
+        return jwt.decode(token, _get_jwt_secret(), algorithms=[Algorithm])
     except jwt.PyJWTError:
         raise credentials_exception
+
+
+def _get_token_user(payload: dict, db: Session) -> User:
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    try:
+        user_id = int(payload.get("sub"))
+        if user_id <= 0:
+            raise credentials_exception
+    except (TypeError, ValueError):
+        raise credentials_exception
+
+    user = db.scalar(select(User).where(User.user_id == user_id))
+    if user is None or not user.is_active:
+        raise credentials_exception
+    return user
+
+
+def get_curr_user(
+    token: str = Depends(oauth_schema),
+    db: Session = Depends(get_db),
+) -> User:
+    payload = _decode_token(token)
+    if payload.get("purpose") is not None or payload.get("token_type", "access") != "access":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return _get_token_user(payload, db)
+
+
+def get_password_change_user(
+    token: str = Depends(oauth_schema),
+    db: Session = Depends(get_db),
+) -> User:
+    payload = _decode_token(token)
+    if payload.get("purpose") != "password_change":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="A password-change token is required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    user = _get_token_user(payload, db)
+    if not user.must_change_password:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Password change is no longer required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return user
