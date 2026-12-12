@@ -1,13 +1,24 @@
+from datetime import datetime, timezone
+import hashlib
+import logging
+import secrets
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..auth.database import Role, User, UserStatus, get_db
+from ..auth.database import PasswordSetupLink, Role, User, UserStatus, get_db
 from ..auth.dependencies import require_admin
-from ..auth.login import generate_temporary_password, hash_pass
+from ..auth.email import EmailDeliveryError, send_password_setup_link
+from ..auth.login import (
+    PASSWORD_SETUP_LINK_EXPIRY,
+    generate_temporary_password,
+    hash_pass,
+)
 from ..schemas.users import UserCreate, UserCreateResponse, UserResponse, UserUpdate
 
 router = APIRouter(prefix="/users", tags=["users"])
+logger = logging.getLogger(__name__)
 
 
 @router.post("", response_model=UserCreateResponse, status_code=status.HTTP_201_CREATED)
@@ -58,11 +69,44 @@ def create_user(
         status=UserStatus.INVITED.value,
     )
     db.add(new_user)
+    setup_link_sent = user_data.delivery_method == "setup_link"
+    setup_invitation = None
+    now = datetime.now(timezone.utc)
+    if setup_link_sent:
+        db.flush()
+        setup_token = secrets.token_urlsafe(32)
+        setup_link = PasswordSetupLink(
+            user_id=new_user.user_id,
+            token_hash=hashlib.sha256(setup_token.encode("utf-8")).hexdigest(),
+            expires_at=now + PASSWORD_SETUP_LINK_EXPIRY,
+        )
+        db.add(setup_link)
+        setup_invitation = (setup_token, setup_link)
     db.commit()
     db.refresh(new_user)
+
+    if setup_invitation is not None:
+        setup_token, setup_link = setup_invitation
+        try:
+            send_password_setup_link(new_user.email, setup_token)
+        except EmailDeliveryError as exc:
+            logger.exception("Password setup email delivery failed")
+            setup_link.consumed_at = now
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "The account was created, but the setup email could not be sent. "
+                    "Use People to resend a setup link or generate a temporary password."
+                ),
+            ) from exc
+
     return {
         **UserResponse.model_validate(new_user).model_dump(),
-        "temporary_password": temporary_password,
+        "temporary_password": (
+            temporary_password if user_data.delivery_method == "temporary_password" else None
+        ),
+        "setup_link_sent": setup_link_sent,
     }
 
 
@@ -75,7 +119,7 @@ def resend_temporary_password(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    user = _get_tenant_user(db, user_id, admin.tenant_id)
+    user = _get_tenant_user(db, user_id, admin.tenant_id, lock=True)
     if user.role.role_name.casefold() == "admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -92,6 +136,7 @@ def resend_temporary_password(
         )
 
     temporary_password = generate_temporary_password()
+    _consume_setup_links(db, user.user_id, datetime.now(timezone.utc))
     user.hashed_pass = hash_pass(temporary_password)
     db.commit()
     db.refresh(user)
@@ -99,6 +144,54 @@ def resend_temporary_password(
         **UserResponse.model_validate(user).model_dump(),
         "temporary_password": temporary_password,
     }
+
+
+@router.post("/{user_id}/resend-setup-link", status_code=status.HTTP_202_ACCEPTED)
+def resend_setup_link(
+    user_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    user = _get_tenant_user(db, user_id, admin.tenant_id, lock=True)
+    if user.role.role_name.casefold() == "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The tenant admin account cannot be re-invited here",
+        )
+    if (
+        user.status != UserStatus.INVITED.value
+        or not user.is_active
+        or not user.must_change_password
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only pending invitations can receive a setup link",
+        )
+
+    now = datetime.now(timezone.utc)
+    _consume_setup_links(db, user.user_id, now)
+    user.hashed_pass = hash_pass(generate_temporary_password())
+    token = secrets.token_urlsafe(32)
+    setup_link = PasswordSetupLink(
+        user_id=user.user_id,
+        token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest(),
+        expires_at=now + PASSWORD_SETUP_LINK_EXPIRY,
+    )
+    db.add(setup_link)
+    db.commit()
+
+    try:
+        send_password_setup_link(user.email, token)
+    except EmailDeliveryError as exc:
+        logger.exception("Password setup email delivery failed")
+        setup_link.consumed_at = now
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not send the setup email. Try again later.",
+        ) from exc
+
+    return {"detail": "A new setup link was sent to the user."}
 
 
 @router.post(
@@ -143,19 +236,39 @@ def get_users(
     ).all()
 
 
-def _get_tenant_user(db: Session, user_id: int, tenant_id: int) -> User:
-    user = db.scalar(
-        select(User).where(
-            User.user_id == user_id,
-            User.tenant_id == tenant_id,
-        )
+def _get_tenant_user(
+    db: Session,
+    user_id: int,
+    tenant_id: int,
+    *,
+    lock: bool = False,
+) -> User:
+    statement = select(User).where(
+        User.user_id == user_id,
+        User.tenant_id == tenant_id,
     )
+    if lock:
+        statement = statement.with_for_update()
+    user = db.scalar(statement)
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found",
         )
     return user
+
+
+def _consume_setup_links(db: Session, user_id: int, now: datetime) -> None:
+    links = db.scalars(
+        select(PasswordSetupLink)
+        .where(
+            PasswordSetupLink.user_id == user_id,
+            PasswordSetupLink.consumed_at.is_(None),
+        )
+        .with_for_update()
+    ).all()
+    for link in links:
+        link.consumed_at = now
 
 
 @router.get("/{user_id}", response_model=UserResponse)

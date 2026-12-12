@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import hashlib
 import logging
 import secrets
 
@@ -8,12 +9,16 @@ from sqlalchemy.orm import Session
 from fastapi.security import OAuth2PasswordRequestForm
 
 from src.auth.database import (
-    PasswordResetChallenge,
+    PasswordResetLink,
+    PasswordSetupLink,
     User,
     UserStatus,
     get_db,
 )
-from src.auth.email import EmailDeliveryError, send_password_reset_code
+from src.auth.email import (
+    EmailDeliveryError,
+    send_password_reset_link,
+)
 from src.auth.login import (
     create_access_token,
     create_password_change_token,
@@ -25,20 +30,13 @@ from src.schemas.users import (
     PasswordChangeRequest,
     PasswordResetConfirm,
     PasswordResetRequest,
+    PasswordSetupConfirm,
 )
 
 router = APIRouter(prefix="/login", tags=["login"])
 logger = logging.getLogger(__name__)
 PASSWORD_RESET_TTL = timedelta(minutes=10)
 PASSWORD_RESET_COOLDOWN = timedelta(seconds=60)
-PASSWORD_RESET_MAX_ATTEMPTS = 5
-
-
-def _invalid_reset_code() -> HTTPException:
-    return HTTPException(
-        status_code=status.HTTP_400_BAD_REQUEST,
-        detail="The reset code is invalid or expired",
-    )
 
 
 @router.post("")
@@ -112,7 +110,8 @@ def request_password_reset(
     generic_response = {
         "detail": (
             "If an active account exists for that email and has completed "
-            "first-time setup, a reset code may be sent. Check your inbox and spam folder."
+            "first-time setup, a password reset link may be sent. "
+            "Check your inbox and spam folder."
         )
     }
     email = reset_request.email.strip().casefold()
@@ -131,36 +130,36 @@ def request_password_reset(
 
     now = datetime.now(timezone.utc)
     recent_challenge = db.scalar(
-        select(PasswordResetChallenge)
+        select(PasswordResetLink)
         .where(
-            PasswordResetChallenge.user_id == user.user_id,
-            PasswordResetChallenge.created_at >= now - PASSWORD_RESET_COOLDOWN,
+            PasswordResetLink.user_id == user.user_id,
+            PasswordResetLink.created_at >= now - PASSWORD_RESET_COOLDOWN,
         )
-        .order_by(PasswordResetChallenge.created_at.desc())
+        .order_by(PasswordResetLink.created_at.desc())
     )
     if recent_challenge is not None:
         return generic_response
 
     outstanding_challenges = db.scalars(
-        select(PasswordResetChallenge).where(
-            PasswordResetChallenge.user_id == user.user_id,
-            PasswordResetChallenge.consumed_at.is_(None),
+        select(PasswordResetLink).where(
+            PasswordResetLink.user_id == user.user_id,
+            PasswordResetLink.consumed_at.is_(None),
         )
     ).all()
     for challenge in outstanding_challenges:
         challenge.consumed_at = now
 
-    code = f"{secrets.randbelow(1_000_000):06d}"
-    challenge = PasswordResetChallenge(
+    token = secrets.token_urlsafe(32)
+    challenge = PasswordResetLink(
         user_id=user.user_id,
-        code_hash=hash_pass(code),
+        token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest(),
         expires_at=now + PASSWORD_RESET_TTL,
     )
     db.add(challenge)
     db.commit()
 
     try:
-        send_password_reset_code(user.email, code)
+        send_password_reset_link(user.email, token)
     except EmailDeliveryError as exc:
         logger.exception("Password reset email delivery failed")
         challenge.consumed_at = now
@@ -178,47 +177,72 @@ def confirm_password_reset(
     reset_data: PasswordResetConfirm,
     db: Session = Depends(get_db),
 ):
-    email = reset_data.email.strip().casefold()
+    token_hash = hashlib.sha256(reset_data.token.encode("utf-8")).hexdigest()
+    challenge = db.scalar(
+        select(PasswordResetLink)
+        .where(
+            PasswordResetLink.token_hash == token_hash,
+            PasswordResetLink.consumed_at.is_(None),
+        )
+    )
+    if challenge is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The reset link is invalid, expired, or already used",
+        )
+
+    now = datetime.now(timezone.utc)
+    if challenge.expires_at <= now:
+        expired_challenge = db.scalar(
+            select(PasswordResetLink)
+            .where(
+                PasswordResetLink.token_hash == token_hash,
+                PasswordResetLink.consumed_at.is_(None),
+            )
+            .with_for_update()
+        )
+        if expired_challenge is not None:
+            expired_challenge.consumed_at = now
+            db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The reset link is invalid, expired, or already used",
+        )
+
     user = db.scalar(
         select(User)
-        .where(func.lower(User.email) == email)
+        .where(User.user_id == challenge.user_id)
         .with_for_update()
     )
+    challenge = db.scalar(
+        select(PasswordResetLink)
+        .where(
+            PasswordResetLink.token_hash == token_hash,
+            PasswordResetLink.consumed_at.is_(None),
+        )
+        .with_for_update()
+    )
+    if challenge is None or challenge.expires_at <= now:
+        if challenge is not None:
+            challenge.consumed_at = now
+            db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The reset link is invalid, expired, or already used",
+        )
+
     if (
         user is None
         or not user.is_active
         or user.status != UserStatus.ACTIVE.value
         or user.must_change_password
     ):
-        raise _invalid_reset_code()
-
-    challenge = db.scalar(
-        select(PasswordResetChallenge)
-        .where(
-            PasswordResetChallenge.user_id == user.user_id,
-            PasswordResetChallenge.consumed_at.is_(None),
-        )
-        .order_by(PasswordResetChallenge.created_at.desc())
-        .with_for_update()
-    )
-    if challenge is None:
-        raise _invalid_reset_code()
-
-    now = datetime.now(timezone.utc)
-    if (
-        challenge.expires_at <= now
-        or challenge.failed_attempts >= PASSWORD_RESET_MAX_ATTEMPTS
-    ):
         challenge.consumed_at = now
         db.commit()
-        raise _invalid_reset_code()
-
-    if not verify_pass(challenge.code_hash, reset_data.code):
-        challenge.failed_attempts += 1
-        if challenge.failed_attempts >= PASSWORD_RESET_MAX_ATTEMPTS:
-            challenge.consumed_at = now
-        db.commit()
-        raise _invalid_reset_code()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The reset link is invalid, expired, or already used",
+        )
 
     if verify_pass(user.hashed_pass, reset_data.new_password):
         raise HTTPException(
@@ -233,3 +257,83 @@ def confirm_password_reset(
     return {
         "detail": "Password reset successful. Sign in with your new password."
     }
+
+
+@router.post("/setup-password/confirm")
+def confirm_password_setup(
+    setup_data: PasswordSetupConfirm,
+    db: Session = Depends(get_db),
+):
+    token_hash = hashlib.sha256(setup_data.token.encode("utf-8")).hexdigest()
+    setup_link = db.scalar(
+        select(PasswordSetupLink)
+        .where(
+            PasswordSetupLink.token_hash == token_hash,
+            PasswordSetupLink.consumed_at.is_(None),
+        )
+    )
+    if setup_link is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The setup link is invalid, expired, or already used",
+        )
+
+    now = datetime.now(timezone.utc)
+    if setup_link.expires_at <= now:
+        expired_link = db.scalar(
+            select(PasswordSetupLink)
+            .where(
+                PasswordSetupLink.token_hash == token_hash,
+                PasswordSetupLink.consumed_at.is_(None),
+            )
+            .with_for_update()
+        )
+        if expired_link is not None:
+            expired_link.consumed_at = now
+            db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The setup link is invalid, expired, or already used",
+        )
+
+    user = db.scalar(
+        select(User)
+        .where(User.user_id == setup_link.user_id)
+        .with_for_update()
+    )
+    setup_link = db.scalar(
+        select(PasswordSetupLink)
+        .where(
+            PasswordSetupLink.token_hash == token_hash,
+            PasswordSetupLink.consumed_at.is_(None),
+        )
+        .with_for_update()
+    )
+    if setup_link is None or setup_link.expires_at <= now:
+        if setup_link is not None:
+            setup_link.consumed_at = now
+            db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The setup link is invalid, expired, or already used",
+        )
+
+    if (
+        user is None
+        or not user.is_active
+        or user.status != UserStatus.INVITED.value
+        or not user.must_change_password
+    ):
+        setup_link.consumed_at = now
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The setup link is invalid, expired, or already used",
+        )
+
+    user.hashed_pass = hash_pass(setup_data.new_password)
+    user.must_change_password = False
+    user.status = UserStatus.ACTIVE.value
+    setup_link.consumed_at = now
+    db.commit()
+    return {"detail": "Password set successfully. You can now sign in."}

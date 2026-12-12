@@ -260,7 +260,6 @@ form input:focus, form select:focus { border-color: #8d86ef; box-shadow: 0 0 0 3
 .form-message { min-height: 16px; margin: 9px 0 0; color: var(--red); font-size: 10px; line-height: 1.5; }
 .form-message.success { color: var(--green); }
 .form-message.info { color: #647086; }
-.reset-continue { margin-top: 6px; font-size: 10px; }
 .view-footnote { margin: 19px 0 0; padding-top: 14px; border-top: 1px solid var(--line); color: #8993a6; font-size: 9px; text-align: center; }
 .view-footnote .inline-link { font-size: 9px; }
 .back-link { margin: 0 0 20px; color: #68748a; font-size: 10px; }

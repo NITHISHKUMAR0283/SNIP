@@ -15,6 +15,7 @@ JWT_SECRET_ENV = "JWT_SECRET"
 Algorithm = "HS256"
 Expiry = 5
 PASSWORD_CHANGE_EXPIRY = 10
+PASSWORD_SETUP_LINK_EXPIRY = timedelta(hours=24)
 
 
 password_hash = PasswordHash.recommended()

@@ -3,6 +3,8 @@ const accessTokenKey = "snip_access_token";
 
 let accessToken = sessionStorage.getItem(accessTokenKey);
 let passwordChangeToken = null;
+let passwordResetToken = null;
+let passwordSetupToken = null;
 let currentEmail = sessionStorage.getItem("snip_user_email") || "";
 let users = [];
 let roles = [];
@@ -28,12 +30,9 @@ function showAuthView(name) {
     tab.setAttribute("aria-selected", String(active));
   });
 
+  const activeStep = name === "signup" ? "workspace" : "access";
   document.querySelectorAll(".step-item").forEach((step) => {
-    step.classList.toggle(
-      "active",
-      (name === "signup" && step.dataset.step === "workspace")
-        || (name !== "signup" && step.dataset.step === "access"),
-    );
+    step.classList.toggle("active", step.dataset.step === activeStep);
   });
 }
 
@@ -44,11 +43,13 @@ document.querySelectorAll("[data-show]").forEach((button) => {
 function setMessage(element, message, kind = "error") {
   element.textContent = message;
   element.classList.toggle("success", kind === "success");
+  element.classList.toggle("info", kind === "info");
 }
 
 function clearMessage(element) {
   element.textContent = "";
   element.classList.remove("success");
+  element.classList.remove("info");
 }
 
 function detailFromResponse(payload, fallback) {
@@ -135,10 +136,10 @@ byId("signup-form").addEventListener("submit", async (event) => {
     byId("login-password").value = "";
     setMessage(
       message,
-      "Workspace created. Sign in with the admin email and password you just set.",
+      "Workspace created. Sign in with your admin email and password.",
       "success",
     );
-    setTimeout(() => showAuthView("login"), 1100);
+    setTimeout(() => showAuthView("login"), 1200);
   } catch (error) {
     setMessage(message, error.message);
   } finally {
@@ -225,8 +226,7 @@ byId("reset-request-form").addEventListener("submit", async (event) => {
   const form = event.currentTarget;
   const message = byId("reset-request-message");
   clearMessage(message);
-  byId("reset-continue").hidden = true;
-  setBusy(form, true, "Sending code…");
+  setBusy(form, true, "Sending link…");
 
   const email = formValues(form).email.trim();
   try {
@@ -234,12 +234,7 @@ byId("reset-request-form").addEventListener("submit", async (event) => {
       method: "POST",
       body: JSON.stringify({ email }),
     });
-    byId("reset-email-label").textContent = email;
-    byId("reset-confirm-form").dataset.email = email;
-    byId("reset-code").value = "";
-    byId("reset-new-password").value = "";
     setMessage(message, response.detail, "info");
-    byId("reset-continue").hidden = false;
   } catch (error) {
     setMessage(message, error.message);
   } finally {
@@ -247,29 +242,39 @@ byId("reset-request-form").addEventListener("submit", async (event) => {
   }
 });
 
-byId("reset-continue").addEventListener("click", () => {
-  showAuthView("reset-confirm");
-});
-
 byId("reset-confirm-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const message = byId("reset-confirm-message");
   clearMessage(message);
-  setBusy(form, true, "Resetting password…");
 
   const values = formValues(form);
+  if (values.new_password !== values.confirm_password) {
+    setMessage(message, "The passwords do not match.");
+    return;
+  }
+  if (!passwordResetToken && !passwordSetupToken) {
+    setMessage(message, "This link is missing or expired. Request a new one.");
+    return;
+  }
+
+  const isSetupLink = Boolean(passwordSetupToken);
+  const token = passwordSetupToken || passwordResetToken;
+  const endpoint = isSetupLink
+    ? "/login/setup-password/confirm"
+    : "/login/password-reset/confirm";
+  setBusy(form, true, isSetupLink ? "Setting password…" : "Resetting password…");
   try {
-    const response = await api("/login/password-reset/confirm", {
+    const response = await api(endpoint, {
       method: "POST",
       body: JSON.stringify({
-        email: form.dataset.email,
-        code: values.code.trim(),
+        token,
         new_password: values.new_password,
       }),
     });
-    byId("login-email").value = form.dataset.email;
-    byId("login-password").value = "";
+    passwordResetToken = null;
+    passwordSetupToken = null;
+    form.reset();
     setMessage(message, response.detail, "success");
     setTimeout(() => showAuthView("login"), 1200);
   } catch (error) {
@@ -459,6 +464,7 @@ function renderUsers() {
     if (user.status === "INVITED") {
       actions.append(
         actionButton("Resend password", "resend", user.user_id),
+        actionButton("Send setup link", "setup-link", user.user_id),
         actionButton("Revoke", "revoke", user.user_id, true),
       );
     } else if (user.status === "DISABLED") {
@@ -492,6 +498,15 @@ async function reloadAdminData(messageText = "") {
   if (messageText) showDashboardMessage(messageText);
 }
 
+function updateInviteMethodHint() {
+  const isSetupLink = byId("member-delivery-method").value === "setup_link";
+  byId("member-access-hint").textContent = isSetupLink
+    ? "We’ll email a one-time link. The user can set a permanent password within 24 hours."
+    : "A temporary password will be generated. Share it securely; the user must change it at first sign-in.";
+}
+
+byId("member-delivery-method").addEventListener("change", updateInviteMethodHint);
+
 byId("create-user-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -507,15 +522,31 @@ byId("create-user-form").addEventListener("submit", async (event) => {
         email: values.email.trim(),
         tenant_id: currentTenantId,
         role_id: Number(values.role_id),
+        delivery_method: values.delivery_method,
       }),
     });
-    byId("credential-title").textContent = "Account created";
-    byId("credential-value").textContent = response.temporary_password;
-    byId("credential-reveal").hidden = false;
     form.reset();
-    await reloadAdminData("Account created. Share the temporary password securely.");
+    updateInviteMethodHint();
+    if (response.setup_link_sent) {
+      await reloadAdminData(`Setup link sent to ${values.email.trim()}. It expires in 24 hours.`);
+    } else {
+      byId("credential-title").textContent = "Account created";
+      byId("credential-value").textContent = response.temporary_password || "";
+      byId("credential-reveal").hidden = false;
+      await reloadAdminData("Account created. Share the temporary password securely.");
+    }
   } catch (error) {
     showDashboardMessage(error.message, "error");
+    if (error.status === 503) {
+      try {
+        await reloadAdminData();
+      } catch (refreshError) {
+        showDashboardMessage(
+          `${error.message} Refresh failed: ${refreshError.message}`,
+          "error",
+        );
+      }
+    }
   } finally {
     setBusy(form, false);
   }
@@ -530,6 +561,7 @@ byId("people-rows").addEventListener("click", async (event) => {
 
   const messages = {
     resend: `Generate a new temporary password for ${user.user_name}? The old one will stop working.`,
+    "setup-link": `Send a setup link to ${user.user_name}? Any previous setup link or temporary password will stop working.`,
     revoke: `Revoke ${user.user_name}'s pending invitation?`,
     disable: `Disable ${user.user_name}'s account?`,
     enable: `Enable ${user.user_name}'s account?`,
@@ -547,6 +579,12 @@ byId("people-rows").addEventListener("click", async (event) => {
       byId("credential-value").textContent = response.temporary_password;
       byId("credential-reveal").hidden = false;
       await reloadAdminData(`A new temporary password was generated for ${user.user_name}.`);
+    } else if (action === "setup-link") {
+      const response = await api(`/users/${userId}/resend-setup-link`, {
+        method: "POST",
+        token: accessToken,
+      });
+      await reloadAdminData(`${response.detail} It expires in 24 hours.`);
     } else if (action === "revoke") {
       await api(`/users/${userId}/revoke-invitation`, {
         method: "POST",
@@ -625,6 +663,8 @@ function signOut() {
   sessionStorage.removeItem("snip_user_email");
   accessToken = null;
   passwordChangeToken = null;
+  passwordResetToken = null;
+  passwordSetupToken = null;
   currentEmail = "";
   currentTenantId = null;
   users = [];
@@ -638,7 +678,46 @@ function signOut() {
 byId("signout-button").addEventListener("click", signOut);
 byId("topbar-signout").addEventListener("click", signOut);
 
-if (accessToken && currentEmail) {
+function handlePasswordLink() {
+  const url = new URL(window.location.href);
+  passwordResetToken = url.searchParams.get("reset_password");
+  passwordSetupToken = url.searchParams.get("setup_password");
+  if (!passwordResetToken && !passwordSetupToken) return false;
+
+  url.searchParams.delete("reset_password");
+  url.searchParams.delete("setup_password");
+  window.history.replaceState(
+    {},
+    "",
+    `${url.pathname}${url.search}${url.hash}`,
+  );
+  byId("reset-new-password").value = "";
+  byId("reset-confirm-password").value = "";
+  const isSetupLink = Boolean(passwordSetupToken);
+  byId("reset-confirm-title").textContent = isSetupLink
+    ? "Set your permanent password"
+    : "Choose a new password";
+  byId("reset-link-eyebrow").textContent = isSetupLink
+    ? "FINISH ACCOUNT SETUP"
+    : "PASSWORD RESET";
+  byId("reset-submit-label").textContent = isSetupLink
+    ? "Set password"
+    : "Reset password";
+  setMessage(
+    byId("reset-link-message"),
+    isSetupLink
+      ? "Setup link detected. Choose your permanent password. The link expires in 24 hours."
+      : "Reset link detected. Choose a new password. If this link is expired or used, request a new one.",
+    "info",
+  );
+  showAuthView("reset-confirm");
+  return true;
+}
+
+if (handlePasswordLink()) {
+  authLayout.hidden = false;
+  appLayout.hidden = true;
+} else if (accessToken && currentEmail) {
   showDashboard();
 } else {
   showAuthView("signup");

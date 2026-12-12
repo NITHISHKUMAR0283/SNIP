@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import hashlib
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -6,10 +7,19 @@ from unittest.mock import patch
 from fastapi import HTTPException
 
 from src.auth import login as auth
-from src.auth.database import UserStatus
+from src.auth import email as email_service
+from src.auth.database import PasswordSetupLink, UserStatus
 from src.routes import login as login_routes
 from src.routes import user as user_routes
-from src.schemas.users import PasswordChangeRequest
+from src.schemas.users import PasswordChangeRequest, PasswordSetupConfirm, UserCreate
+
+
+class FakeRows:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def all(self):
+        return self.rows
 
 
 class FakeDatabase:
@@ -19,6 +29,37 @@ class FakeDatabase:
 
     def scalar(self, statement):
         return self.user
+
+    def scalars(self, statement):
+        return FakeRows([])
+
+    def commit(self):
+        self.committed = True
+
+    def refresh(self, instance):
+        return None
+
+
+class FakeSequenceDatabase:
+    def __init__(self, scalar_results):
+        self.scalar_results = list(scalar_results)
+        self.added = []
+        self.committed = False
+
+    def scalar(self, statement):
+        return self.scalar_results.pop(0)
+
+    def scalars(self, statement):
+        return FakeRows([])
+
+    def add(self, instance):
+        self.added.append(instance)
+
+    def flush(self):
+        user = self.added[0]
+        user.user_id = 20
+        user.is_active = True
+        user.created_at = datetime.now(timezone.utc)
 
     def commit(self):
         self.committed = True
@@ -47,6 +88,97 @@ def make_user(**overrides):
 
 
 class UserStatusFlowTests(unittest.TestCase):
+    def test_create_user_can_send_a_setup_link_instead_of_password(self):
+        role = SimpleNamespace(role_id=2, role_name="member")
+        db = FakeSequenceDatabase([role, None])
+        request = UserCreate(
+            user_name="Member",
+            email="member@example.test",
+            tenant_id=3,
+            role_id=2,
+            delivery_method="setup_link",
+        )
+        admin = SimpleNamespace(tenant_id=3)
+        token = "s" * 43
+
+        with (
+            patch.object(user_routes, "generate_temporary_password", return_value="hidden-temp"),
+            patch.object(user_routes, "hash_pass", return_value="temporary-hash"),
+            patch.object(user_routes.secrets, "token_urlsafe", return_value=token),
+            patch.object(user_routes, "send_password_setup_link") as send_email,
+        ):
+            response = user_routes.create_user(request, db, admin)
+
+        self.assertIsNone(response["temporary_password"])
+        self.assertTrue(response["setup_link_sent"])
+        self.assertEqual(send_email.call_args.args, ("member@example.test", token))
+        setup_link = db.added[1]
+        self.assertIsInstance(setup_link, PasswordSetupLink)
+        self.assertEqual(
+            setup_link.token_hash,
+            hashlib.sha256(token.encode("utf-8")).hexdigest(),
+        )
+        self.assertTrue(db.committed)
+
+    def test_setup_link_sets_permanent_password_and_activates_user(self):
+        user = make_user()
+        token = "s" * 43
+        setup_link = SimpleNamespace(
+            user_id=user.user_id,
+            token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest(),
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            consumed_at=None,
+        )
+        db = FakeSequenceDatabase([setup_link, user, setup_link])
+
+        with patch.object(login_routes, "hash_pass", return_value="permanent-hash"):
+            response = login_routes.confirm_password_setup(
+                PasswordSetupConfirm(token=token, new_password="new-password"),
+                db,
+            )
+
+        self.assertEqual(response["detail"], "Password set successfully. You can now sign in.")
+        self.assertEqual(user.hashed_pass, "permanent-hash")
+        self.assertFalse(user.must_change_password)
+        self.assertEqual(user.status, UserStatus.ACTIVE.value)
+        self.assertIsNotNone(setup_link.consumed_at)
+        self.assertTrue(db.committed)
+
+    def test_expired_setup_link_is_consumed_and_rejected(self):
+        token = "s" * 43
+        setup_link = SimpleNamespace(
+            user_id=7,
+            token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest(),
+            expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
+            consumed_at=None,
+        )
+        db = FakeSequenceDatabase([setup_link, setup_link])
+
+        with self.assertRaises(HTTPException) as error:
+            login_routes.confirm_password_setup(
+                PasswordSetupConfirm(token=token, new_password="new-password"),
+                db,
+            )
+
+        self.assertEqual(error.exception.status_code, 400)
+        self.assertIsNotNone(setup_link.consumed_at)
+        self.assertTrue(db.committed)
+
+    def test_setup_email_helper_builds_frontend_magic_link(self):
+        with (
+            patch.object(email_service, "_get_setting", return_value="http://127.0.0.1:5500"),
+            patch.object(email_service, "_send_email") as send_email,
+        ):
+            email_service.send_password_setup_link(
+                "member@example.test",
+                "token+with/slash",
+            )
+
+        self.assertIn(
+            "http://127.0.0.1:5500/?setup_password=token%2Bwith%2Fslash",
+            send_email.call_args.args[2],
+        )
+
     def test_invited_user_receives_password_change_token(self):
         user = make_user()
         db = FakeDatabase(user)

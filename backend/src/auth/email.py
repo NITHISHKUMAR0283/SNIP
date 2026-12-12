@@ -3,6 +3,7 @@ import smtplib
 import ssl
 from email.message import EmailMessage
 from pathlib import Path
+from urllib.parse import urlencode
 
 
 class EmailDeliveryError(Exception):
@@ -27,7 +28,7 @@ def _get_setting(name: str, default: str | None = None) -> str | None:
     return default
 
 
-def send_password_reset_code(recipient: str, code: str) -> None:
+def _send_email(recipient: str, subject: str, body: str) -> None:
     host = _get_setting("SMTP_HOST")
     sender = _get_setting("SMTP_FROM")
     if not host or not sender:
@@ -56,13 +57,10 @@ def send_password_reset_code(recipient: str, code: str) -> None:
         raise EmailDeliveryError("SMTP_STARTTLS must be enabled when SMTP auth is used")
 
     message = EmailMessage()
-    message["Subject"] = "Password reset code"
+    message["Subject"] = subject
     message["From"] = sender
     message["To"] = recipient
-    message.set_content(
-        f"Your password reset code is {code}. "
-        "It expires in 10 minutes and can only be used once."
-    )
+    message.set_content(body)
 
     try:
         with smtplib.SMTP(host, port, timeout=10) as client:
@@ -73,3 +71,34 @@ def send_password_reset_code(recipient: str, code: str) -> None:
             client.send_message(message)
     except (OSError, smtplib.SMTPException) as exc:
         raise EmailDeliveryError("SMTP delivery failed") from exc
+
+
+def send_password_reset_link(recipient: str, token: str) -> None:
+    base_url = (_get_setting("FRONTEND_BASE_URL", "http://127.0.0.1:5500") or "").rstrip("/")
+    if not base_url.startswith(("http://", "https://")):
+        raise EmailDeliveryError("FRONTEND_BASE_URL must be an HTTP(S) URL")
+
+    link = f"{base_url}/?{urlencode({'reset_password': token})}"
+    _send_email(
+        recipient,
+        "Reset your Snip password",
+        "We received a request to reset your Snip password.\n\n"
+        f"Open this one-time link within 10 minutes:\n{link}\n\n"
+        "If you did not request a password reset, you can ignore this message.",
+    )
+
+
+def send_password_setup_link(recipient: str, token: str) -> None:
+    base_url = (_get_setting("FRONTEND_BASE_URL", "http://127.0.0.1:5500") or "").rstrip("/")
+    if not base_url.startswith(("http://", "https://")):
+        raise EmailDeliveryError("FRONTEND_BASE_URL must be an HTTP(S) URL")
+
+    link = f"{base_url}/?{urlencode({'setup_password': token})}"
+    _send_email(
+        recipient,
+        "Set up your Snip account",
+        "Your workspace admin created a Snip account for you.\n\n"
+        f"Open this one-time link within 24 hours to choose your permanent password:\n{link}\n\n"
+        "If you were not expecting this invitation, you can ignore this message.",
+    )
+

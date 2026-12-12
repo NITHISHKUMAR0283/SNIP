@@ -26,7 +26,7 @@
           </li>
           <li class="step-item" data-step="access">
             <span class="step-number">2</span>
-            <span><strong>Secure account access</strong><small>Sign in and manage your team</small></span>
+            <span><strong>Secure your account</strong><small>Continue to your workspace</small></span>
           </li>
           <li class="step-item" data-step="team">
             <span class="step-number">3</span>
@@ -54,7 +54,7 @@
             <div class="view-heading">
               <p class="eyebrow">GET STARTED</p>
               <h2 id="signup-title">Create your workspace</h2>
-              <p>Start with your admin account. You can add your team after setup.</p>
+              <p>Start with your admin account and bring your team together.</p>
             </div>
             <form id="signup-form">
               <label for="signup-name">Your full name</label>
@@ -112,30 +112,29 @@
             <div class="view-heading">
               <p class="eyebrow">ACCOUNT RECOVERY</p>
               <h2 id="reset-request-title">Reset your password</h2>
-              <p>Enter your account email and we’ll send a reset code if it matches an active account.</p>
+              <p>Enter your account email and we’ll send a password reset link if it matches an active account.</p>
             </div>
             <form id="reset-request-form">
               <label for="reset-email">Email address</label>
               <input id="reset-email" name="email" type="email" autocomplete="email" placeholder="you@company.com" required>
-              <button class="primary-button" type="submit"><span>Send reset code</span><span aria-hidden="true">→</span></button>
+              <button class="primary-button" type="submit"><span>Send reset link</span><span aria-hidden="true">→</span></button>
               <p class="form-message" id="reset-request-message" role="status" aria-live="polite"></p>
-              <button class="inline-link reset-continue" id="reset-continue" type="button" hidden>I received the code — continue</button>
             </form>
           </section>
 
           <section class="auth-view" id="reset-confirm-view" hidden aria-labelledby="reset-confirm-title">
-            <button class="back-link" type="button" data-show="reset-request">← Change email</button>
+            <button class="back-link" type="button" data-show="login">← Back to sign in</button>
             <div class="view-heading">
-              <p class="eyebrow">CHECK YOUR EMAIL</p>
-              <h2 id="reset-confirm-title">Enter your reset code</h2>
-              <p>Use the six-digit code sent to <strong id="reset-email-label"></strong>. It expires in 10 minutes.</p>
+              <p class="eyebrow" id="reset-link-eyebrow">PASSWORD RESET</p>
+              <h2 id="reset-confirm-title">Choose a new password</h2>
+              <p class="form-message info" id="reset-link-message">If this link is expired or already used, request a new one.</p>
             </div>
             <form id="reset-confirm-form">
-              <label for="reset-code">6-digit code</label>
-              <input id="reset-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="000000" required>
               <label for="reset-new-password">New password</label>
               <input id="reset-new-password" name="new_password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
-              <button class="primary-button" type="submit"><span>Reset password</span><span aria-hidden="true">→</span></button>
+              <label for="reset-confirm-password">Confirm new password</label>
+              <input id="reset-confirm-password" name="confirm_password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+              <button class="primary-button" type="submit"><span id="reset-submit-label">Reset password</span><span aria-hidden="true">→</span></button>
               <p class="form-message" id="reset-confirm-message" role="status" aria-live="polite"></p>
             </form>
           </section>
@@ -207,7 +206,12 @@
                   <input id="member-email" name="email" type="email" autocomplete="email" maxlength="150" placeholder="alex@company.com" required>
                   <label for="member-role">Role</label>
                   <select id="member-role" name="role_id" required><option value="">Choose a role</option></select>
-                  <p class="field-hint">A temporary password will be generated. Share it securely; the user must change it at first sign-in.</p>
+                  <label for="member-delivery-method">First-time access</label>
+                  <select id="member-delivery-method" name="delivery_method" required>
+                    <option value="temporary_password">Temporary password</option>
+                    <option value="setup_link">Email setup link</option>
+                  </select>
+                  <p class="field-hint" id="member-access-hint">A temporary password will be generated. Share it securely; the user must change it at first sign-in.</p>
                   <button class="primary-button" type="submit"><span>Create account</span><span aria-hidden="true">→</span></button>
                 </form>
                 <div class="credential-reveal" id="credential-reveal" hidden>

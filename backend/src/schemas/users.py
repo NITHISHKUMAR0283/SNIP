@@ -1,5 +1,6 @@
 from pydantic import BaseModel, ConfigDict, Field
 from datetime import datetime
+from typing import Literal
 
 
 class UserCreate(BaseModel):
@@ -7,6 +8,7 @@ class UserCreate(BaseModel):
     email: str = Field(min_length=3, max_length=150)
     tenant_id: int
     role_id: int
+    delivery_method: Literal["temporary_password", "setup_link"] = "temporary_password"
 
 
 class UserUpdate(BaseModel):
@@ -30,7 +32,8 @@ class UserResponse(BaseModel):
 
 
 class UserCreateResponse(UserResponse):
-    temporary_password: str
+    temporary_password: str | None = None
+    setup_link_sent: bool = False
 
 
 class PasswordChangeRequest(BaseModel):
@@ -46,10 +49,10 @@ class PasswordResetRequest(BaseModel):
 
 
 class PasswordResetConfirm(BaseModel):
-    email: str = Field(
-        min_length=3,
-        max_length=150,
-        pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$",
-    )
-    code: str = Field(pattern=r"^\d{6}$")
+    token: str = Field(min_length=32, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class PasswordSetupConfirm(BaseModel):
+    token: str = Field(min_length=32, max_length=128)
     new_password: str = Field(min_length=8, max_length=128)
