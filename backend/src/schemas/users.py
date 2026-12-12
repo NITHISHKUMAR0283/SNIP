@@ -46,10 +46,21 @@ class PasswordResetRequest(BaseModel):
         max_length=150,
         pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$",
     )
+    delivery_method: Literal["link", "otp"] = "link"
 
 
 class PasswordResetConfirm(BaseModel):
     token: str = Field(min_length=32, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class PasswordResetOtpConfirm(BaseModel):
+    email: str = Field(
+        min_length=3,
+        max_length=150,
+        pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$",
+    )
+    code: str = Field(pattern=r"^\d{6}$")
     new_password: str = Field(min_length=8, max_length=128)
 
 

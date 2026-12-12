@@ -112,12 +112,18 @@
             <div class="view-heading">
               <p class="eyebrow">ACCOUNT RECOVERY</p>
               <h2 id="reset-request-title">Reset your password</h2>
-              <p>Enter your account email and we’ll send a password reset link if it matches an active account.</p>
+              <p>Choose how you’d like to receive your password reset instructions.</p>
             </div>
             <form id="reset-request-form">
               <label for="reset-email">Email address</label>
               <input id="reset-email" name="email" type="email" autocomplete="email" placeholder="you@company.com" required>
-              <button class="primary-button" type="submit"><span>Send reset link</span><span aria-hidden="true">→</span></button>
+              <label for="reset-delivery-method">Reset method</label>
+              <select id="reset-delivery-method" name="delivery_method" required>
+                <option value="link">Email me a reset link</option>
+                <option value="otp">Email me a one-time code (OTP)</option>
+              </select>
+              <p class="field-hint" id="reset-method-hint">Open the link from your email to choose a new password.</p>
+              <button class="primary-button" type="submit"><span id="reset-request-submit-label">Send reset link</span><span aria-hidden="true">→</span></button>
               <p class="form-message" id="reset-request-message" role="status" aria-live="polite"></p>
             </form>
           </section>
@@ -130,6 +136,12 @@
               <p class="form-message info" id="reset-link-message">If this link is expired or already used, request a new one.</p>
             </div>
             <form id="reset-confirm-form">
+              <div id="reset-otp-fields" hidden>
+                <label for="reset-otp-email">Email address</label>
+                <input id="reset-otp-email" name="email" type="email" autocomplete="email" readonly>
+                <label for="reset-otp-code">Six-digit code</label>
+                <input id="reset-otp-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="000000">
+              </div>
               <label for="reset-new-password">New password</label>
               <input id="reset-new-password" name="new_password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
               <label for="reset-confirm-password">Confirm new password</label>

@@ -5,6 +5,8 @@ let accessToken = sessionStorage.getItem(accessTokenKey);
 let passwordChangeToken = null;
 let passwordResetToken = null;
 let passwordSetupToken = null;
+let passwordResetMode = "link";
+let passwordResetEmail = "";
 let currentEmail = sessionStorage.getItem("snip_user_email") || "";
 let users = [];
 let roles = [];
@@ -226,21 +228,57 @@ byId("reset-request-form").addEventListener("submit", async (event) => {
   const form = event.currentTarget;
   const message = byId("reset-request-message");
   clearMessage(message);
-  setBusy(form, true, "Sending link…");
+  const values = formValues(form);
+  const isOtp = values.delivery_method === "otp";
+  setBusy(form, true, isOtp ? "Sending code…" : "Sending link…");
 
-  const email = formValues(form).email.trim();
+  const email = values.email.trim();
   try {
     const response = await api("/login/password-reset/request", {
       method: "POST",
-      body: JSON.stringify({ email }),
+      body: JSON.stringify({
+        email,
+        delivery_method: values.delivery_method,
+      }),
     });
     setMessage(message, response.detail, "info");
+    if (isOtp) {
+      passwordResetMode = "otp";
+      passwordResetEmail = email;
+      passwordResetToken = null;
+      passwordSetupToken = null;
+      byId("reset-otp-email").value = email;
+      byId("reset-otp-code").value = "";
+      byId("reset-otp-code").required = true;
+      byId("reset-otp-fields").hidden = false;
+      byId("reset-confirm-title").textContent = "Enter your reset code";
+      byId("reset-link-eyebrow").textContent = "CHECK YOUR EMAIL";
+      byId("reset-submit-label").textContent = "Reset password";
+      setMessage(
+        byId("reset-link-message"),
+        "If an eligible account exists, a six-digit code may be sent. It expires in 10 minutes.",
+        "info",
+      );
+      showAuthView("reset-confirm");
+    }
   } catch (error) {
     setMessage(message, error.message);
   } finally {
     setBusy(form, false);
   }
 });
+
+function updateResetMethodHint() {
+  const isOtp = byId("reset-delivery-method").value === "otp";
+  byId("reset-request-submit-label").textContent = isOtp
+    ? "Send reset code"
+    : "Send reset link";
+  byId("reset-method-hint").textContent = isOtp
+    ? "Enter the six-digit code from your email to choose a new password."
+    : "Open the link from your email to choose a new password.";
+}
+
+byId("reset-delivery-method").addEventListener("change", updateResetMethodHint);
 
 byId("reset-confirm-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -253,27 +291,44 @@ byId("reset-confirm-form").addEventListener("submit", async (event) => {
     setMessage(message, "The passwords do not match.");
     return;
   }
-  if (!passwordResetToken && !passwordSetupToken) {
-    setMessage(message, "This link is missing or expired. Request a new one.");
+  const isSetupLink = Boolean(passwordSetupToken);
+  const isOtpReset = passwordResetMode === "otp" && !passwordResetToken && !passwordSetupToken;
+  if (!isOtpReset && !passwordResetToken && !passwordSetupToken) {
+    setMessage(message, "This link or code is missing or expired. Request a new one.");
     return;
   }
-
-  const isSetupLink = Boolean(passwordSetupToken);
   const token = passwordSetupToken || passwordResetToken;
   const endpoint = isSetupLink
     ? "/login/setup-password/confirm"
-    : "/login/password-reset/confirm";
+    : isOtpReset
+      ? "/login/password-reset/confirm-otp"
+      : "/login/password-reset/confirm";
+  if (isOtpReset && !/^\d{6}$/.test(values.code.trim())) {
+    setMessage(message, "Enter the six-digit code from your email.");
+    return;
+  }
   setBusy(form, true, isSetupLink ? "Setting password…" : "Resetting password…");
   try {
     const response = await api(endpoint, {
       method: "POST",
-      body: JSON.stringify({
-        token,
-        new_password: values.new_password,
-      }),
+      body: JSON.stringify(
+        isOtpReset
+          ? {
+              email: values.email,
+              code: values.code.trim(),
+              new_password: values.new_password,
+            }
+          : {
+              token,
+              new_password: values.new_password,
+            },
+      ),
     });
     passwordResetToken = null;
     passwordSetupToken = null;
+    passwordResetMode = "link";
+    if (isOtpReset) byId("login-email").value = passwordResetEmail;
+    passwordResetEmail = "";
     form.reset();
     setMessage(message, response.detail, "success");
     setTimeout(() => showAuthView("login"), 1200);
@@ -683,6 +738,9 @@ function handlePasswordLink() {
   passwordResetToken = url.searchParams.get("reset_password");
   passwordSetupToken = url.searchParams.get("setup_password");
   if (!passwordResetToken && !passwordSetupToken) return false;
+  passwordResetMode = "link";
+  byId("reset-otp-fields").hidden = true;
+  byId("reset-otp-code").required = false;
 
   url.searchParams.delete("reset_password");
   url.searchParams.delete("setup_password");

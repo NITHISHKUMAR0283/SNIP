@@ -88,6 +88,14 @@ def send_password_reset_link(recipient: str, token: str) -> None:
     )
 
 
+def send_password_reset_code(recipient: str, code: str) -> None:
+    _send_email(
+        recipient,
+        "Your Snip password reset code",
+        f"Your password reset code is {code}. It expires in 10 minutes and can only be used once.",
+    )
+
+
 def send_password_setup_link(recipient: str, token: str) -> None:
     base_url = (_get_setting("FRONTEND_BASE_URL", "http://127.0.0.1:5500") or "").rstrip("/")
     if not base_url.startswith(("http://", "https://")):
