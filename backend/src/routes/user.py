@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..auth.database import Role, User, get_db
+from ..auth.database import Role, User, UserStatus, get_db
 from ..auth.dependencies import require_admin
 from ..auth.login import generate_temporary_password, hash_pass
 from ..schemas.users import UserCreate, UserCreateResponse, UserResponse, UserUpdate
@@ -55,6 +55,7 @@ def create_user(
         role_id=role.role_id,
         hashed_pass=hash_pass(temporary_password),
         must_change_password=True,
+        status=UserStatus.INVITED.value,
     )
     db.add(new_user)
     db.commit()
@@ -63,6 +64,71 @@ def create_user(
         **UserResponse.model_validate(new_user).model_dump(),
         "temporary_password": temporary_password,
     }
+
+
+@router.post(
+    "/{user_id}/resend-temporary-password",
+    response_model=UserCreateResponse,
+)
+def resend_temporary_password(
+    user_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    user = _get_tenant_user(db, user_id, admin.tenant_id)
+    if user.role.role_name.casefold() == "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The tenant admin account cannot be re-invited here",
+        )
+    if (
+        user.status != UserStatus.INVITED.value
+        or not user.is_active
+        or not user.must_change_password
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only pending invitations can receive a new temporary password",
+        )
+
+    temporary_password = generate_temporary_password()
+    user.hashed_pass = hash_pass(temporary_password)
+    db.commit()
+    db.refresh(user)
+    return {
+        **UserResponse.model_validate(user).model_dump(),
+        "temporary_password": temporary_password,
+    }
+
+
+@router.post(
+    "/{user_id}/revoke-invitation",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def revoke_invitation(
+    user_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    user = _get_tenant_user(db, user_id, admin.tenant_id)
+    if user.role.role_name.casefold() == "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The tenant admin account cannot be revoked here",
+        )
+    if (
+        user.status != UserStatus.INVITED.value
+        or not user.must_change_password
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only pending invitations can be revoked",
+        )
+
+    user.status = UserStatus.REVOKED.value
+    user.is_active = False
+    user.disabled_reason = "Invitation revoked by tenant admin"
+    db.commit()
 
 
 @router.get("", response_model=list[UserResponse])
@@ -162,5 +228,32 @@ def delete_user(
         )
 
     user.is_active = False
+    user.status = UserStatus.DISABLED.value
     user.disabled_reason = "Deactivated by tenant admin"
     db.commit()
+
+
+@router.post("/{user_id}/enable", response_model=UserResponse)
+def enable_user(
+    user_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    user = _get_tenant_user(db, user_id, admin.tenant_id)
+    if user.role.role_name.casefold() == "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The tenant admin account cannot be changed here",
+        )
+    if user.status != UserStatus.DISABLED.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only disabled users can be enabled",
+        )
+
+    user.status = UserStatus.ACTIVE.value
+    user.is_active = True
+    user.disabled_reason = None
+    db.commit()
+    db.refresh(user)
+    return user

@@ -2,6 +2,7 @@ from sqlalchemy import String, ForeignKey, Integer, Boolean, DateTime, Text, Uni
 from sqlalchemy.orm import Mapped, mapped_column, DeclarativeBase, relationship, sessionmaker
 from sqlalchemy.sql import func
 from datetime import datetime
+from enum import Enum
 
 
 SQLALCHEMY_DATABASE_URL = "postgresql://postgres:ASNRangusumathi%402006@localhost:5432/snip"
@@ -20,6 +21,13 @@ class Base(DeclarativeBase):
     pass
 
 
+class UserStatus(str, Enum):
+    INVITED = "INVITED"
+    ACTIVE = "ACTIVE"
+    DISABLED = "DISABLED"
+    REVOKED = "REVOKED"
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -33,10 +41,40 @@ class User(Base):
     created_at:Mapped[datetime] = mapped_column(DateTime(timezone=True),server_default=func.now())
     hashed_pass:Mapped[str] = mapped_column(String(255),nullable=False)
     must_change_password:Mapped[bool] = mapped_column(Boolean,nullable=False,default=False,server_default="false",)
-    status:Mapped[str] = mapped_column(String(30),nullable=False , default="INVITED")
+    status:Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        default=UserStatus.INVITED.value,
+    )
 
     tenant = relationship("Tenant",back_populates="users")
     role = relationship("Role",back_populates="users")
+
+
+class PasswordResetChallenge(Base):
+    __tablename__ = "password_reset_challenges"
+
+    challenge_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    code_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    failed_attempts: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+
 
 class Tenant(Base):
     __tablename__ = "tenants"

@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.auth.database import Role, Tenant, User, get_db
+from src.auth.database import Role, Tenant, User, UserStatus, get_db
 from src.auth.login import hash_pass
 from src.schemas.admin import AdminCreate, AdminResponse
 
@@ -50,6 +50,7 @@ def create_admin(admin_data: AdminCreate, db: Session = Depends(get_db)):
         tenant_id=tenant.tenant_id,
         role_id=admin_role.role_id,
         hashed_pass=hash_pass(admin_data.password),
+        status=UserStatus.ACTIVE.value,
     )
     db.add(admin_user)
     db.commit()

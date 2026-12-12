@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#10172b">
+    <title>Snip | Workspace access</title>
+    <link rel="stylesheet" href="./styles.css">
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <main class="auth-layout" id="auth-layout">
+      <aside class="auth-sidebar">
+        <a class="brand" href="#" aria-label="Snip home">
+          <span class="brand-icon">s</span><span>snip</span><span class="brand-tag">WORKSPACE</span>
+        </a>
+        <div class="sidebar-copy">
+          <p class="eyebrow">YOUR TEAM, IN SYNC</p>
+          <h1>Set up Snip for your team</h1>
+          <p>One place to bring your people and work together.</p>
+        </div>
+        <ol class="setup-steps">
+          <li class="step-item active" data-step="workspace">
+            <span class="step-number">1</span>
+            <span><strong>Create your workspace</strong><small>Set up your admin account</small></span>
+          </li>
+          <li class="step-item" data-step="access">
+            <span class="step-number">2</span>
+            <span><strong>Secure account access</strong><small>Sign in and manage your team</small></span>
+          </li>
+          <li class="step-item" data-step="team">
+            <span class="step-number">3</span>
+            <span><strong>Bring in your team</strong><small>Create accounts with temporary passwords</small></span>
+          </li>
+        </ol>
+        <div class="sidebar-note">
+          <span class="note-shield" aria-hidden="true">✓</span>
+          <p><strong>Built for your workspace</strong><br>Admins control who can access team resources.</p>
+        </div>
+        <p class="sidebar-bottom">Already have an account? <button class="inline-link" type="button" data-show="login">Sign in</button></p>
+        <span class="sidebar-orbit orbit-one" aria-hidden="true"></span>
+        <span class="sidebar-orbit orbit-two" aria-hidden="true"></span>
+      </aside>
+
+      <section class="auth-content">
+        <div class="mobile-brand"><span class="brand-icon">s</span><span>snip</span></div>
+        <div class="auth-card">
+          <div class="auth-tabs" role="tablist" aria-label="Account options">
+            <button type="button" class="auth-tab active" role="tab" aria-selected="true" data-show="signup">Create workspace</button>
+            <button type="button" class="auth-tab" role="tab" aria-selected="false" data-show="login">Sign in</button>
+          </div>
+
+          <section class="auth-view" id="signup-view" aria-labelledby="signup-title">
+            <div class="view-heading">
+              <p class="eyebrow">GET STARTED</p>
+              <h2 id="signup-title">Create your workspace</h2>
+              <p>Start with your admin account. You can add your team after setup.</p>
+            </div>
+            <form id="signup-form">
+              <label for="signup-name">Your full name</label>
+              <input id="signup-name" name="user_name" autocomplete="name" placeholder="e.g. Alex Morgan" maxlength="50" required>
+              <label for="signup-email">Work email</label>
+              <input id="signup-email" name="email" type="email" autocomplete="email" placeholder="you@company.com" maxlength="150" required>
+              <label for="signup-workspace">Workspace name</label>
+              <input id="signup-workspace" name="tenant_name" placeholder="e.g. Acme Studio" maxlength="100" required>
+              <label for="signup-domain">Company email domain</label>
+              <input id="signup-domain" name="email_domain" placeholder="company.com" maxlength="100" required>
+              <p class="field-hint">Enter the part after @ in your work email. This is used to identify your workspace.</p>
+              <label for="signup-password">Admin password</label>
+              <input id="signup-password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" placeholder="At least 8 characters" required>
+              <button class="primary-button" type="submit"><span>Create workspace</span><span aria-hidden="true">→</span></button>
+              <p class="form-message" id="signup-message" role="status" aria-live="polite"></p>
+            </form>
+            <p class="view-footnote">Already set up? <button class="inline-link" type="button" data-show="login">Sign in to your workspace</button></p>
+          </section>
+
+          <section class="auth-view" id="login-view" hidden aria-labelledby="login-title">
+            <div class="view-heading">
+              <p class="eyebrow">WELCOME BACK</p>
+              <h2 id="login-title">Sign in to Snip</h2>
+              <p>Use your workspace email and password.</p>
+            </div>
+            <form id="login-form">
+              <label for="login-email">Email address</label>
+              <input id="login-email" name="email" type="email" autocomplete="username" placeholder="you@company.com" required>
+              <div class="label-row"><label for="login-password">Password</label><button class="inline-link" type="button" data-show="reset-request">Forgot password?</button></div>
+              <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required>
+              <button class="primary-button" type="submit"><span>Sign in</span><span aria-hidden="true">→</span></button>
+              <p class="form-message" id="login-message" role="status" aria-live="polite"></p>
+            </form>
+            <p class="view-footnote">New to Snip? <button class="inline-link" type="button" data-show="signup">Create a workspace</button></p>
+          </section>
+
+          <section class="auth-view" id="password-change-view" hidden aria-labelledby="password-change-title">
+            <div class="view-heading">
+              <p class="eyebrow">ONE QUICK STEP</p>
+              <h2 id="password-change-title">Choose a new password</h2>
+              <p>Your temporary password is for first sign-in only. Create a password for your account.</p>
+            </div>
+            <form id="password-change-form">
+              <label for="new-password">New password</label>
+              <input id="new-password" name="new_password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+              <label for="confirm-password">Confirm new password</label>
+              <input id="confirm-password" name="confirm_password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+              <button class="primary-button" type="submit"><span>Save password</span><span aria-hidden="true">→</span></button>
+              <p class="form-message" id="password-change-message" role="status" aria-live="polite"></p>
+            </form>
+          </section>
+
+          <section class="auth-view" id="reset-request-view" hidden aria-labelledby="reset-request-title">
+            <button class="back-link" type="button" data-show="login">← Back to sign in</button>
+            <div class="view-heading">
+              <p class="eyebrow">ACCOUNT RECOVERY</p>
+              <h2 id="reset-request-title">Reset your password</h2>
+              <p>Enter your account email and we’ll send a reset code if it matches an active account.</p>
+            </div>
+            <form id="reset-request-form">
+              <label for="reset-email">Email address</label>
+              <input id="reset-email" name="email" type="email" autocomplete="email" placeholder="you@company.com" required>
+              <button class="primary-button" type="submit"><span>Send reset code</span><span aria-hidden="true">→</span></button>
+              <p class="form-message" id="reset-request-message" role="status" aria-live="polite"></p>
+              <button class="inline-link reset-continue" id="reset-continue" type="button" hidden>I received the code — continue</button>
+            </form>
+          </section>
+
+          <section class="auth-view" id="reset-confirm-view" hidden aria-labelledby="reset-confirm-title">
+            <button class="back-link" type="button" data-show="reset-request">← Change email</button>
+            <div class="view-heading">
+              <p class="eyebrow">CHECK YOUR EMAIL</p>
+              <h2 id="reset-confirm-title">Enter your reset code</h2>
+              <p>Use the six-digit code sent to <strong id="reset-email-label"></strong>. It expires in 10 minutes.</p>
+            </div>
+            <form id="reset-confirm-form">
+              <label for="reset-code">6-digit code</label>
+              <input id="reset-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="000000" required>
+              <label for="reset-new-password">New password</label>
+              <input id="reset-new-password" name="new_password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+              <button class="primary-button" type="submit"><span>Reset password</span><span aria-hidden="true">→</span></button>
+              <p class="form-message" id="reset-confirm-message" role="status" aria-live="polite"></p>
+            </form>
+          </section>
+        </div>
+        <footer class="auth-footer">© <span data-current-year></span> Snip <span>·</span> Workspace access</footer>
+      </section>
+    </main>
+
+    <main class="app-layout" id="app-layout" hidden>
+      <aside class="app-sidebar">
+        <a class="brand" href="#" aria-label="Snip home">
+          <span class="brand-icon">s</span><span>snip</span><span class="brand-tag">WORKSPACE</span>
+        </a>
+        <div class="workspace-switcher">
+          <span class="workspace-avatar" id="workspace-avatar">S</span>
+          <span><strong id="workspace-name">Your workspace</strong><small id="workspace-email">Signed in</small></span>
+          <span class="switcher-caret">⌄</span>
+        </div>
+        <p class="nav-caption">WORKSPACE</p>
+        <nav class="side-nav" aria-label="Workspace navigation">
+          <button type="button" class="nav-item active"><span aria-hidden="true">▦</span> Overview</button>
+          <button type="button" class="nav-item" id="people-nav"><span aria-hidden="true">♧</span> People <span class="nav-count" id="nav-people-count">0</span></button>
+        </nav>
+        <div class="sidebar-bottom">
+          <div class="sidebar-help"><span>?</span><div><strong>Need a hand?</strong><small>Ask your workspace admin</small></div></div>
+          <button class="sidebar-signout" id="signout-button" type="button"><span aria-hidden="true">↪</span> Sign out</button>
+        </div>
+      </aside>
+
+      <section class="app-main">
+        <header class="app-topbar">
+          <div class="breadcrumb">Workspace <span>/</span> <strong>Overview</strong></div>
+          <div class="topbar-profile">
+            <span class="profile-avatar" id="profile-avatar">S</span>
+            <span><strong id="profile-name">Workspace user</strong><small id="profile-role">Member</small></span>
+            <button class="topbar-menu" id="topbar-signout" type="button" aria-label="Sign out">⌄</button>
+          </div>
+        </header>
+
+        <div class="dashboard-wrap">
+          <div class="dashboard-title">
+            <div>
+              <p class="eyebrow">YOUR WORKSPACE</p>
+              <h1 id="dashboard-greeting">Good to have you back.</h1>
+              <p id="dashboard-description">Here’s what’s happening with your workspace.</p>
+            </div>
+            <span class="workspace-status"><span></span> Workspace active</span>
+          </div>
+          <p class="dashboard-message" id="dashboard-message" role="status" aria-live="polite"></p>
+
+          <section id="admin-dashboard" hidden>
+            <div class="metrics-grid">
+              <article class="metric-card"><span class="metric-icon purple">♧</span><div><p>Team members</p><strong id="metric-members">0</strong><small>People in your workspace</small></div></article>
+              <article class="metric-card"><span class="metric-icon green">✓</span><div><p>Active accounts</p><strong id="metric-active">0</strong><small>With workspace access</small></div></article>
+              <article class="metric-card"><span class="metric-icon amber">◷</span><div><p>Invitations pending</p><strong id="metric-pending">0</strong><small>Awaiting first sign-in</small></div></article>
+              <article class="metric-card"><span class="metric-icon blue">◇</span><div><p>Available roles</p><strong id="metric-roles">0</strong><small>Excluding administrator</small></div></article>
+            </div>
+
+            <div class="dashboard-columns">
+              <section class="panel invite-panel" aria-labelledby="invite-title">
+                <div class="panel-heading">
+                  <div class="panel-heading-icon">＋</div>
+                  <div><h2 id="invite-title">Add a teammate</h2><p>Create a secure account for someone in your workspace.</p></div>
+                </div>
+                <form id="create-user-form">
+                  <label for="member-name">Full name</label>
+                  <input id="member-name" name="user_name" autocomplete="name" maxlength="50" placeholder="e.g. Alex Morgan" required>
+                  <label for="member-email">Work email</label>
+                  <input id="member-email" name="email" type="email" autocomplete="email" maxlength="150" placeholder="alex@company.com" required>
+                  <label for="member-role">Role</label>
+                  <select id="member-role" name="role_id" required><option value="">Choose a role</option></select>
+                  <p class="field-hint">A temporary password will be generated. Share it securely; the user must change it at first sign-in.</p>
+                  <button class="primary-button" type="submit"><span>Create account</span><span aria-hidden="true">→</span></button>
+                </form>
+                <div class="credential-reveal" id="credential-reveal" hidden>
+                  <div class="credential-heading"><span class="success-icon">✓</span><div><strong id="credential-title">Account created</strong><p>Share this temporary password securely.</p></div></div>
+                  <div class="credential-field"><code id="credential-value"></code><button type="button" id="copy-credential">Copy</button></div>
+                  <button class="inline-link" type="button" id="dismiss-credential">Done</button>
+                </div>
+              </section>
+
+              <section class="panel people-panel" aria-labelledby="people-title">
+                <div class="panel-heading people-heading">
+                  <div><h2 id="people-title">People</h2><p>Manage accounts in your workspace.</p></div>
+                  <button class="quiet-button" id="refresh-people" type="button">↻ Refresh</button>
+                </div>
+                <div class="table-toolbar">
+                  <label class="search-box"><span aria-hidden="true">⌕</span><input id="people-search" type="search" placeholder="Search people"></label>
+                  <span class="table-total" id="people-total">0 people</span>
+                </div>
+                <div class="table-scroll">
+                  <table class="people-table">
+                    <thead><tr><th>PERSON</th><th>ROLE</th><th>STATUS</th><th class="actions-heading">ACTIONS</th></tr></thead>
+                    <tbody id="people-rows"></tbody>
+                  </table>
+                  <div class="empty-state" id="people-empty" hidden><span>♧</span><strong>No matching people</strong><p>Try changing the search or add your first teammate.</p></div>
+                </div>
+                <p class="table-footnote">Only accounts in your workspace are shown.</p>
+              </section>
+            </div>
+
+            <section class="panel roles-panel" aria-labelledby="roles-title">
+              <div class="panel-heading people-heading">
+                <div><h2 id="roles-title">Workspace roles</h2><p>Choose a role when adding a teammate.</p></div>
+              </div>
+              <div class="role-list" id="role-list"></div>
+              <form class="add-role-form" id="create-role-form">
+                <label for="role-name">Add a role</label>
+                <input id="role-name" name="role_name" maxlength="50" placeholder="e.g. Editor" required>
+                <button class="secondary-button" type="submit">Add role</button>
+              </form>
+            </section>
+          </section>
+
+          <section class="panel member-welcome" id="member-dashboard" hidden>
+            <span class="member-welcome-icon">✓</span>
+            <div><p class="eyebrow">YOU’RE ALL SET</p><h2>Welcome to your workspace</h2><p>Your account is active. Contact your workspace administrator if you need help with your access.</p></div>
+          </section>
+        </div>
+        <footer class="app-footer">© <span data-current-year></span> Snip <span>·</span> Workspace access</footer>
+      </section>
+    </main>
+  </body>
+</html>

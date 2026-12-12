@@ -9,7 +9,7 @@ import secrets
 import string
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from src.auth.database import User, get_db
+from src.auth.database import User, UserStatus, get_db
 
 JWT_SECRET_ENV = "JWT_SECRET"
 Algorithm = "HS256"
@@ -100,15 +100,18 @@ def _get_token_user(payload: dict, db: Session) -> User:
         raise credentials_exception
 
     user = db.scalar(select(User).where(User.user_id == user_id))
-    if user is None or not user.is_active:
+    if (
+        user is None
+        or not user.is_active
+        or user.status in {UserStatus.DISABLED.value, UserStatus.REVOKED.value}
+    ):
         raise credentials_exception
     return user
 
 
 def get_curr_user(
     token: str = Depends(oauth_schema),
-    db: Session = Depends(get_db),
-) -> User:
+    db: Session = Depends(get_db),) -> User:
     payload = _decode_token(token)
     if payload.get("purpose") is not None or payload.get("token_type", "access") != "access":
         raise HTTPException(
@@ -116,7 +119,14 @@ def get_curr_user(
             detail="Could not validate credentials",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return _get_token_user(payload, db)
+    user = _get_token_user(payload, db)
+    if user.status != UserStatus.ACTIVE.value:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Account is not active",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return user
 
 
 def get_password_change_user(
@@ -132,7 +142,10 @@ def get_password_change_user(
         )
 
     user = _get_token_user(payload, db)
-    if not user.must_change_password:
+    if (
+        user.status not in {UserStatus.INVITED.value, UserStatus.ACTIVE.value}
+        or not user.must_change_password
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Password change is no longer required",
