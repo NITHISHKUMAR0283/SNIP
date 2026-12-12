@@ -2,12 +2,19 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import logging
 import secrets
+import os
+from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import RedirectResponse
+from google.auth.exceptions import GoogleAuthError
+from google.auth.transport import requests as google_requests
+from google.oauth2 import id_token
+from oauthlib.oauth2 import OAuth2Error
+from requests.exceptions import RequestException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from fastapi.security import OAuth2PasswordRequestForm
-
 from src.auth.database import (
     PasswordResetChallenge,
     PasswordResetLink,
@@ -24,6 +31,7 @@ from src.auth.email import (
 from src.auth.login import (
     create_access_token,
     create_password_change_token,
+    create_google_flow,
     get_password_change_user,
     hash_pass,
     verify_pass,
@@ -41,6 +49,16 @@ logger = logging.getLogger(__name__)
 PASSWORD_RESET_TTL = timedelta(minutes=10)
 PASSWORD_RESET_COOLDOWN = timedelta(seconds=60)
 PASSWORD_RESET_MAX_ATTEMPTS = 5
+GOOGLE_ID_TOKEN_CLOCK_SKEW_SECONDS = 60
+
+
+def _google_frontend_redirect(result: str) -> RedirectResponse:
+    frontend_url = os.environ.get(
+        "FRONTEND_BASE_URL",
+        "http://127.0.0.1:5500",
+    ).rstrip("/")
+    query = urlencode({"google_login": result})
+    return RedirectResponse(f"{frontend_url}/?{query}", status_code=303)
 
 
 @router.post("")
@@ -81,6 +99,131 @@ def login(
         "access_token": access_token,
         "requires_password_change": False,
         "token_type": "bearer",
+    }
+
+
+@router.get("/google")
+def start_google_login(request: Request):
+    flow = create_google_flow()
+    authorization_url, state = flow.authorization_url(prompt="select_account")
+    request.session["google_oauth_state"] = state
+    request.session["google_oauth_code_verifier"] = flow.code_verifier
+    return RedirectResponse(authorization_url)
+
+
+@router.get("/google/callback")
+def google_callback(
+    request: Request,
+    db: Session = Depends(get_db),
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+):
+    expected_state = request.session.pop("google_oauth_state", None)
+    expected_code_verifier = request.session.pop(
+        "google_oauth_code_verifier",
+        None,
+    )
+    if (
+        not expected_state
+        or not expected_code_verifier
+        or not state
+        or not secrets.compare_digest(state, expected_state)
+    ):
+        raise HTTPException(status_code=400, detail="Invalid OAuth state")
+
+    if error or not code:
+        return _google_frontend_redirect("cancelled")
+
+    flow = create_google_flow(
+        state=expected_state,
+        code_verifier=expected_code_verifier,
+    )
+    try:
+        flow.fetch_token(code=code)
+    except OAuth2Error as exc:
+        logger.warning(
+            "Google OAuth token exchange failed: error=%s description=%s redirect_uri=%s",
+            getattr(exc, "error", type(exc).__name__),
+            getattr(exc, "description", None) or "No provider description",
+            flow.redirect_uri,
+        )
+        return _google_frontend_redirect("failed")
+    except RequestException as exc:
+        logger.warning(
+            "Google OAuth token endpoint request failed (%s)",
+            type(exc).__name__,
+        )
+        return _google_frontend_redirect("failed")
+
+    credentials = flow.credentials
+    if not credentials.id_token:
+        logger.warning("Google OAuth token response did not contain an ID token")
+        return _google_frontend_redirect("failed")
+
+    try:
+        claims = id_token.verify_oauth2_token(
+            credentials.id_token,
+            google_requests.Request(),
+            audience=os.environ["CLIENT_ID"],
+            clock_skew_in_seconds=GOOGLE_ID_TOKEN_CLOCK_SKEW_SECONDS,
+        )
+    except (GoogleAuthError, ValueError) as exc:
+        logger.warning(
+            "Google ID token verification failed (%s): %s",
+            type(exc).__name__,
+            str(exc).replace("\n", " ")[:200],
+        )
+        return _google_frontend_redirect("failed")
+
+    email = claims.get("email")
+    if claims.get("email_verified") is not True or not isinstance(email, str):
+        logger.warning("Google ID token did not contain a verified email")
+        return _google_frontend_redirect("failed")
+
+    user = db.scalar(
+        select(User).where(func.lower(User.email) == email.strip().casefold())
+    )
+    if (
+        user is None
+        or not user.is_active
+        or user.status != UserStatus.ACTIVE.value
+        or user.must_change_password
+    ):
+        return _google_frontend_redirect("not_allowed")
+
+    request.session["google_login_user_id"] = user.user_id
+    return _google_frontend_redirect("success")
+
+
+@router.get("/google/session")
+def exchange_google_session(
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    user_id = request.session.pop("google_login_user_id", None)
+    if not isinstance(user_id, int):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google sign-in session is missing or already used",
+        )
+
+    user = db.scalar(select(User).where(User.user_id == user_id))
+    if (
+        user is None
+        or not user.is_active
+        or user.status != UserStatus.ACTIVE.value
+        or user.must_change_password
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="No active workspace account matches this Google account",
+        )
+
+    return {
+        "access_token": create_access_token({"sub": str(user.user_id)}),
+        "token_type": "bearer",
+        "email": user.email,
     }
 
 

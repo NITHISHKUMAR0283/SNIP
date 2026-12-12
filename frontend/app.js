@@ -16,6 +16,7 @@ let isAdmin = false;
 const byId = (id) => document.getElementById(id);
 const authLayout = byId("auth-layout");
 const appLayout = byId("app-layout");
+byId("google-login-button").href = `${API_BASE}/login/google`;
 
 document.querySelectorAll("[data-current-year]").forEach((element) => {
   element.textContent = new Date().getFullYear();
@@ -772,11 +773,61 @@ function handlePasswordLink() {
   return true;
 }
 
+async function completeGoogleLogin() {
+  const message = byId("login-message");
+  clearMessage(message);
+  try {
+    const response = await api("/login/google/session", {
+      credentials: "include",
+    });
+    accessToken = response.access_token;
+    currentEmail = response.email;
+    sessionStorage.setItem(accessTokenKey, accessToken);
+    sessionStorage.setItem("snip_user_email", currentEmail);
+    await showDashboard();
+  } catch (error) {
+    setMessage(message, error.message);
+  }
+}
+
+function handleGoogleLoginResult() {
+  const url = new URL(window.location.href);
+  const result = url.searchParams.get("google_login");
+  if (!result) return false;
+
+  url.searchParams.delete("google_login");
+  window.history.replaceState(
+    {},
+    "",
+    `${url.pathname}${url.search}${url.hash}`,
+  );
+  authLayout.hidden = false;
+  appLayout.hidden = true;
+  showAuthView("login");
+
+  if (result === "success") {
+    completeGoogleLogin();
+  } else {
+    const messages = {
+      cancelled: "Google sign-in was cancelled.",
+      not_allowed: "No active workspace account matches that Google account.",
+      failed: "Google sign-in failed. Please try again.",
+    };
+    setMessage(
+      byId("login-message"),
+      messages[result] || "Google sign-in failed. Please try again.",
+    );
+  }
+  return true;
+}
+
+const googleLoginPending = handleGoogleLoginResult();
+
 if (handlePasswordLink()) {
   authLayout.hidden = false;
   appLayout.hidden = true;
-} else if (accessToken && currentEmail) {
+} else if (!googleLoginPending && accessToken && currentEmail) {
   showDashboard();
-} else {
+} else if (!googleLoginPending) {
   showAuthView("signup");
 }

@@ -10,12 +10,18 @@ import string
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from src.auth.database import User, UserStatus, get_db
+from google_auth_oauthlib.flow import Flow
 
 JWT_SECRET_ENV = "JWT_SECRET"
 Algorithm = "HS256"
 Expiry = 5
 PASSWORD_CHANGE_EXPIRY = 10
 PASSWORD_SETUP_LINK_EXPIRY = timedelta(hours=24)
+GOOGLE_SCOPES = [
+    "openid",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/userinfo.profile",
+]
 
 
 password_hash = PasswordHash.recommended()
@@ -44,6 +50,36 @@ def hash_pass(password:str):
 def verify_pass(hashed_pass:str, plain_pass:str):
     return password_hash.verify(plain_pass,hashed_pass)
 
+def create_google_flow(
+    state: str | None = None,
+    code_verifier: str | None = None,
+):
+    client_id = os.environ.get("CLIENT_ID")
+    client_secret = os.environ.get("CLIENT_SECRET")
+    redirect_uri = os.environ.get("GOOGLE_REDIRECT_URL")
+    if not client_id or not client_secret or not redirect_uri:
+        raise RuntimeError(
+            "CLIENT_ID, CLIENT_SECRET, and GOOGLE_REDIRECT_URL must be configured"
+        )
+
+    client_config = {
+        "web": {
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+            "token_uri": "https://oauth2.googleapis.com/token",
+            "redirect_uris": [redirect_uri],
+        }
+    }
+    flow = Flow.from_client_config(
+        client_config,
+        scopes=GOOGLE_SCOPES,
+        state=state,
+        code_verifier=code_verifier,
+        autogenerate_code_verifier=True,
+    )
+    flow.redirect_uri = redirect_uri
+    return flow
 
 def generate_temporary_password() -> str:
     symbols = "!@#$%_-"
