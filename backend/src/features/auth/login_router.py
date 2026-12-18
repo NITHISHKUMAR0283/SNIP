@@ -15,7 +15,7 @@ from requests.exceptions import RequestException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from fastapi.security import OAuth2PasswordRequestForm
-from src.auth.database import (
+from src.db import (
     PasswordResetChallenge,
     PasswordResetLink,
     PasswordSetupLink,
@@ -23,12 +23,12 @@ from src.auth.database import (
     UserStatus,
     get_db,
 )
-from src.auth.email import (
+from src.integrations.email import (
     EmailDeliveryError,
     send_password_reset_code,
     send_password_reset_link,
 )
-from src.auth.login import (
+from src.features.auth.security import (
     create_access_token,
     create_password_change_token,
     create_google_flow,
@@ -36,7 +36,7 @@ from src.auth.login import (
     hash_pass,
     verify_pass,
 )
-from src.schemas.users import (
+from src.features.users.schemas import (
     PasswordChangeRequest,
     PasswordResetConfirm,
     PasswordResetOtpConfirm,
@@ -48,8 +48,14 @@ router = APIRouter(prefix="/login", tags=["login"])
 logger = logging.getLogger(__name__)
 PASSWORD_RESET_TTL = timedelta(minutes=10)
 PASSWORD_RESET_COOLDOWN = timedelta(seconds=60)
-PASSWORD_RESET_MAX_ATTEMPTS = 5
+PASSWORD_RESET_MAX_ATTEMPTS = 6
 GOOGLE_ID_TOKEN_CLOCK_SKEW_SECONDS = 60
+
+
+def _is_expired(expires_at: datetime, now: datetime) -> bool:
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    return expires_at <= now
 
 
 def _google_frontend_redirect(result: str) -> RedirectResponse:
@@ -70,8 +76,7 @@ def login(
     if (
         user is None
         or not user.is_active
-        or user.status
-        not in {UserStatus.INVITED.value, UserStatus.ACTIVE.value}
+        or user.status not in {UserStatus.INVITED.value, UserStatus.ACTIVE.value}
         or not verify_pass(user.hashed_pass, form_data.password)
     ):
         raise HTTPException(
@@ -256,18 +261,18 @@ def request_password_reset(
 ):
     is_otp = reset_request.delivery_method == "otp"
     delivery_description = "reset code" if is_otp else "reset link"
-    generic_response = {
+    generic_response: dict[str, str | int] = {
         "detail": (
             "If an active account exists for that email and has completed "
             f"first-time setup, a password {delivery_description} may be sent. "
             "Check your inbox and spam folder."
         )
     }
+    if is_otp:
+        generic_response["attempts_remaining"] = PASSWORD_RESET_MAX_ATTEMPTS
     email = reset_request.email.strip().casefold()
     user = db.scalar(
-        select(User)
-        .where(func.lower(User.email) == email)
-        .with_for_update()
+        select(User).where(func.lower(User.email) == email).with_for_update()
     )
     if (
         user is None
@@ -352,8 +357,7 @@ def confirm_password_reset(
 ):
     token_hash = hashlib.sha256(reset_data.token.encode("utf-8")).hexdigest()
     challenge = db.scalar(
-        select(PasswordResetLink)
-        .where(
+        select(PasswordResetLink).where(
             PasswordResetLink.token_hash == token_hash,
             PasswordResetLink.consumed_at.is_(None),
         )
@@ -365,7 +369,7 @@ def confirm_password_reset(
         )
 
     now = datetime.now(timezone.utc)
-    if challenge.expires_at <= now:
+    if _is_expired(challenge.expires_at, now):
         expired_challenge = db.scalar(
             select(PasswordResetLink)
             .where(
@@ -383,9 +387,7 @@ def confirm_password_reset(
         )
 
     user = db.scalar(
-        select(User)
-        .where(User.user_id == challenge.user_id)
-        .with_for_update()
+        select(User).where(User.user_id == challenge.user_id).with_for_update()
     )
     challenge = db.scalar(
         select(PasswordResetLink)
@@ -395,7 +397,7 @@ def confirm_password_reset(
         )
         .with_for_update()
     )
-    if challenge is None or challenge.expires_at <= now:
+    if challenge is None or _is_expired(challenge.expires_at, now):
         if challenge is not None:
             challenge.consumed_at = now
             db.commit()
@@ -427,9 +429,7 @@ def confirm_password_reset(
     user.must_change_password = False
     challenge.consumed_at = now
     db.commit()
-    return {
-        "detail": "Password reset successful. Sign in with your new password."
-    }
+    return {"detail": "Password reset successful. Sign in with your new password."}
 
 
 @router.post("/password-reset/confirm-otp")
@@ -439,9 +439,7 @@ def confirm_password_reset_otp(
 ):
     email = reset_data.email.strip().casefold()
     user = db.scalar(
-        select(User)
-        .where(func.lower(User.email) == email)
-        .with_for_update()
+        select(User).where(func.lower(User.email) == email).with_for_update()
     )
     if (
         user is None
@@ -471,7 +469,7 @@ def confirm_password_reset_otp(
 
     now = datetime.now(timezone.utc)
     if (
-        challenge.expires_at <= now
+        _is_expired(challenge.expires_at, now)
         or challenge.failed_attempts >= PASSWORD_RESET_MAX_ATTEMPTS
     ):
         challenge.consumed_at = now
@@ -483,12 +481,21 @@ def confirm_password_reset_otp(
 
     if not verify_pass(challenge.code_hash, reset_data.code):
         challenge.failed_attempts += 1
-        if challenge.failed_attempts >= PASSWORD_RESET_MAX_ATTEMPTS:
+        attempts_remaining = PASSWORD_RESET_MAX_ATTEMPTS - challenge.failed_attempts
+        if attempts_remaining == 0:
             challenge.consumed_at = now
         db.commit()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="The reset code is invalid or expired",
+            detail={
+                "message": (
+                    "No attempts remain. The reset code has been invalidated. "
+                    "Request a new code."
+                    if attempts_remaining == 0
+                    else "Incorrect reset code."
+                ),
+                "attempts_remaining": attempts_remaining,
+            },
         )
 
     if verify_pass(user.hashed_pass, reset_data.new_password):
@@ -501,9 +508,7 @@ def confirm_password_reset_otp(
     user.must_change_password = False
     challenge.consumed_at = now
     db.commit()
-    return {
-        "detail": "Password reset successful. Sign in with your new password."
-    }
+    return {"detail": "Password reset successful. Sign in with your new password."}
 
 
 @router.post("/setup-password/confirm")
@@ -513,25 +518,34 @@ def confirm_password_setup(
 ):
     token_hash = hashlib.sha256(setup_data.token.encode("utf-8")).hexdigest()
     setup_link = db.scalar(
-        select(PasswordSetupLink)
-        .where(
+        select(PasswordSetupLink).where(
             PasswordSetupLink.token_hash == token_hash,
-            PasswordSetupLink.consumed_at.is_(None),
         )
     )
     if setup_link is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="The setup link is invalid, expired, or already used",
+            detail="The setup link is invalid",
         )
 
     now = datetime.now(timezone.utc)
-    if setup_link.expires_at <= now:
+    if setup_link.replaced_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This setup link was already replaced.",
+        )
+    if setup_link.consumed_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This setup link was already used.",
+        )
+    if _is_expired(setup_link.expires_at, now):
         expired_link = db.scalar(
             select(PasswordSetupLink)
             .where(
                 PasswordSetupLink.token_hash == token_hash,
                 PasswordSetupLink.consumed_at.is_(None),
+                PasswordSetupLink.replaced_at.is_(None),
             )
             .with_for_update()
         )
@@ -540,29 +554,43 @@ def confirm_password_setup(
             db.commit()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="The setup link is invalid, expired, or already used",
+            detail="This setup link has expired.",
         )
 
     user = db.scalar(
-        select(User)
-        .where(User.user_id == setup_link.user_id)
-        .with_for_update()
+        select(User).where(User.user_id == setup_link.user_id).with_for_update()
     )
     setup_link = db.scalar(
         select(PasswordSetupLink)
         .where(
             PasswordSetupLink.token_hash == token_hash,
             PasswordSetupLink.consumed_at.is_(None),
+            PasswordSetupLink.replaced_at.is_(None),
         )
         .with_for_update()
     )
-    if setup_link is None or setup_link.expires_at <= now:
-        if setup_link is not None:
-            setup_link.consumed_at = now
-            db.commit()
+    if setup_link is None:
+        current_link = db.scalar(
+            select(PasswordSetupLink).where(
+                PasswordSetupLink.token_hash == token_hash
+            )
+        )
+        if current_link is not None and current_link.replaced_at is not None:
+            detail = "This setup link was already replaced."
+        elif current_link is not None and current_link.consumed_at is not None:
+            detail = "This setup link was already used."
+        else:
+            detail = "The setup link is invalid"
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="The setup link is invalid, expired, or already used",
+            detail=detail,
+        )
+    if _is_expired(setup_link.expires_at, now):
+        setup_link.consumed_at = now
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This setup link has expired.",
         )
 
     if (
@@ -575,7 +603,7 @@ def confirm_password_setup(
         db.commit()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="The setup link is invalid, expired, or already used",
+            detail="This setup link is invalid or no longer active.",
         )
 
     user.hashed_pass = hash_pass(setup_data.new_password)

@@ -1,0 +1,70 @@
+{
+  "run_at_utc": "2026-12-18T06:35:50.166020+00:00",
+  "target": "http://127.0.0.1:8000/r/smalleer",
+  "duration_per_level_seconds": 60,
+  "rates": [
+    10,
+    25,
+    50,
+    100
+  ],
+  "click_writes_enabled": false,
+  "levels": [
+    {
+      "target_requests_per_second": 10,
+      "duration_seconds": 60,
+      "attempts": 600,
+      "completed": 600,
+      "observed_requests_per_second": 10.0,
+      "status_counts": {
+        "302": 600
+      },
+      "latency_ms_p50": 18.66965000044729,
+      "latency_ms_p95": 30.74670000023616,
+      "redis_command_delta": 3006,
+      "redis_eval_delta": 600
+    },
+    {
+      "target_requests_per_second": 25,
+      "duration_seconds": 60,
+      "attempts": 1500,
+      "completed": 1500,
+      "observed_requests_per_second": 25.0,
+      "status_counts": {
+        "302": 1500
+      },
+      "latency_ms_p50": 21.613349999825004,
+      "latency_ms_p95": 31.103600000278675,
+      "redis_command_delta": 7504,
+      "redis_eval_delta": 1500
+    },
+    {
+      "target_requests_per_second": 50,
+      "duration_seconds": 60,
+      "attempts": 3000,
+      "completed": 3000,
+      "observed_requests_per_second": 50.0,
+      "status_counts": {
+        "302": 3000
+      },
+      "latency_ms_p50": 19.412849999753234,
+      "latency_ms_p95": 30.66659999967669,
+      "redis_command_delta": 15004,
+      "redis_eval_delta": 3000
+    },
+    {
+      "target_requests_per_second": 100,
+      "duration_seconds": 60,
+      "attempts": 6000,
+      "completed": 6000,
+      "observed_requests_per_second": 100.0,
+      "status_counts": {
+        "302": 6000
+      },
+      "latency_ms_p50": 19.265700000687502,
+      "latency_ms_p95": 31.643199999962235,
+      "redis_command_delta": 30002,
+      "redis_eval_delta": 6000
+    }
+  ]
+}

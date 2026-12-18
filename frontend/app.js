@@ -12,6 +12,16 @@ let users = [];
 let roles = [];
 let currentTenantId = null;
 let isAdmin = false;
+let workspaceContext = null;
+let workspaces = [];
+let workspaceRoles = [];
+let selectedWorkspaceId = null;
+let selectedWorkspaceRole = null;
+let currentWorkspaceLinks = [];
+let sharedLinks = [];
+let trashedLinks = [];
+let activeDialogLinkId = null;
+let appView = "overview";
 
 const byId = (id) => document.getElementById(id);
 const authLayout = byId("auth-layout");
@@ -60,6 +70,9 @@ function detailFromResponse(payload, fallback) {
   if (Array.isArray(payload?.detail)) {
     return payload.detail.map((item) => item.msg).filter(Boolean).join(" ");
   }
+  if (typeof payload?.detail?.message === "string") {
+    return payload.detail.message;
+  }
   return fallback;
 }
 
@@ -90,6 +103,16 @@ async function api(path, options = {}) {
       detailFromResponse(payload, `Request failed (${response.status}).`),
     );
     error.status = response.status;
+    if (response.status === 401 && accessToken && !appLayout.hidden) {
+      signOut();
+      setMessage(
+        byId("login-message"),
+        "Your session expired or your account is no longer active. Please sign in again.",
+      );
+    }
+    if (Number.isInteger(payload?.detail?.attempts_remaining)) {
+      error.attemptsRemaining = payload.detail.attempts_remaining;
+    }
     throw error;
   }
   return payload;
@@ -131,7 +154,7 @@ byId("signup-form").addEventListener("submit", async (event) => {
   };
 
   try {
-    await api("/admin", {
+    await api("/auth/signup", {
       method: "POST",
       body: JSON.stringify(payload),
     });
@@ -252,6 +275,12 @@ byId("reset-request-form").addEventListener("submit", async (event) => {
       byId("reset-otp-code").value = "";
       byId("reset-otp-code").required = true;
       byId("reset-otp-fields").hidden = false;
+      const attemptsRemaining = response.attempts_remaining;
+      const attemptsMessage = byId("reset-otp-attempts");
+      attemptsMessage.hidden = !Number.isInteger(attemptsRemaining);
+      attemptsMessage.textContent = Number.isInteger(attemptsRemaining)
+        ? `${attemptsRemaining} incorrect attempts remaining.`
+        : "";
       byId("reset-confirm-title").textContent = "Enter your reset code";
       byId("reset-link-eyebrow").textContent = "CHECK YOUR EMAIL";
       byId("reset-submit-label").textContent = "Reset password";
@@ -334,6 +363,16 @@ byId("reset-confirm-form").addEventListener("submit", async (event) => {
     setMessage(message, response.detail, "success");
     setTimeout(() => showAuthView("login"), 1200);
   } catch (error) {
+    if (isOtpReset && Number.isInteger(error.attemptsRemaining)) {
+      const attemptsRemaining = error.attemptsRemaining;
+      const attemptsMessage = byId("reset-otp-attempts");
+      attemptsMessage.hidden = false;
+      attemptsMessage.textContent = attemptsRemaining > 0
+        ? `${attemptsRemaining} incorrect attempts remaining.`
+        : "No attempts remain. Request a new reset code.";
+    } else if (isOtpReset && error.message === "The reset code is invalid or expired") {
+      byId("reset-otp-attempts").hidden = true;
+    }
     setMessage(message, error.message);
   } finally {
     setBusy(form, false);
@@ -348,7 +387,10 @@ function displayNameFromEmail(email) {
 function setProfile(name, email, role) {
   const safeName = name || displayNameFromEmail(email);
   byId("profile-name").textContent = safeName;
-  byId("workspace-name").textContent = isAdmin ? "Your workspace" : "Team workspace";
+  const selectedWorkspace = workspaces.find(
+    (workspace) => workspace.workspace_id === selectedWorkspaceId,
+  );
+  byId("workspace-name").textContent = selectedWorkspace?.name || "Your workspace";
   byId("workspace-email").textContent = email || "";
   byId("profile-role").textContent = role;
   byId("profile-avatar").textContent = (safeName[0] || "S").toUpperCase();
@@ -374,52 +416,44 @@ async function showDashboard() {
   message.className = "dashboard-message";
 
   try {
-    const [teamUsers, teamRoles] = await Promise.all([
-      api("/users", { token: accessToken }),
-      api("/roles", { token: accessToken }),
-    ]);
-    users = teamUsers;
-    roles = teamRoles;
-    const roleById = new Map(roles.map((role) => [role.role_id, role]));
-    const signedInUser = users.find(
-      (user) => user.email.toLowerCase() === currentEmail.toLowerCase(),
-    );
-    const signedInRole = signedInUser ? roleById.get(signedInUser.role_id) : null;
-
-    if (signedInUser && signedInRole?.role_name.toLowerCase() === "admin") {
-      isAdmin = true;
-      currentTenantId = signedInUser.tenant_id;
-      setProfile(signedInUser.user_name, signedInUser.email, "Administrator");
-      byId("admin-dashboard").hidden = false;
-      byId("member-dashboard").hidden = true;
+    workspaceContext = await api("/workspaces/context", { token: accessToken });
+    currentTenantId = workspaceContext.tenant_id;
+    currentEmail = workspaceContext.email;
+    sessionStorage.setItem("snip_user_email", currentEmail);
+    workspaces = workspaceContext.workspaces;
+    isAdmin = workspaceContext.company_role.toLowerCase() === "admin";
+    if (isAdmin) {
+      [users, roles] = await Promise.all([
+        api("/users", { token: accessToken }),
+        api("/roles", { token: accessToken }),
+      ]);
       renderRoles();
       renderUsers();
-      message.textContent = "";
-      return;
+    } else {
+      users = [];
+      roles = [];
     }
 
-    isAdmin = false;
+    byId("people-nav").hidden = !isAdmin;
+    byId("admin-dashboard").hidden = !isAdmin;
+    byId("member-dashboard").hidden = isAdmin;
+    selectedWorkspaceId = workspaces.some(
+      (workspace) => workspace.workspace_id === selectedWorkspaceId,
+    )
+      ? selectedWorkspaceId
+      : workspaces[0]?.workspace_id || null;
+    renderWorkspacePicker();
     setProfile(
-      signedInUser?.user_name || displayNameFromEmail(currentEmail),
-      currentEmail,
-      signedInRole?.role_name || "Team member",
+      workspaceContext.user_name,
+      workspaceContext.email,
+      selectedWorkspace()?.role || workspaceContext.company_role,
     );
-    byId("admin-dashboard").hidden = true;
-    byId("member-dashboard").hidden = false;
+    if (selectedWorkspaceId) await loadWorkspaceData();
+    await loadSharedLinks();
+    showAppView("overview");
     message.textContent = "";
   } catch (error) {
     if (error.status === 401) {
-      signOut();
-      const loginMessage = byId("login-message");
-      setMessage(loginMessage, "Your session expired. Please sign in again.");
-      return;
-    }
-    if (error.status === 403) {
-      isAdmin = false;
-      setProfile(displayNameFromEmail(currentEmail), currentEmail, "Team member");
-      byId("admin-dashboard").hidden = true;
-      byId("member-dashboard").hidden = false;
-      message.textContent = "";
       return;
     }
     message.classList.add("error");
@@ -428,6 +462,1027 @@ async function showDashboard() {
     byId("member-dashboard").hidden = true;
   }
 }
+
+function selectedWorkspace() {
+  return workspaces.find(
+    (workspace) => workspace.workspace_id === selectedWorkspaceId,
+  ) || null;
+}
+
+function renderWorkspacePicker() {
+  const picker = byId("workspace-picker");
+  picker.replaceChildren();
+  workspaces.forEach((workspace) => {
+    picker.add(new Option(`${workspace.name} · ${workspace.role}`, String(workspace.workspace_id)));
+  });
+  picker.value = selectedWorkspaceId ? String(selectedWorkspaceId) : "";
+  picker.disabled = workspaces.length < 2;
+}
+
+function showAppView(name) {
+  if (name === "trash" && selectedWorkspaceRole === "viewer") name = "links";
+  appView = name;
+  const viewIds = {
+    overview: isAdmin ? ["admin-dashboard"] : ["member-dashboard"],
+    people: isAdmin ? ["admin-dashboard"] : [],
+    workspaces: ["workspace-view"],
+    links: ["links-view"],
+    analytics: ["analytics-view"],
+    shared: ["shared-view"],
+    trash: ["trash-view"],
+  };
+  for (const id of [
+    "admin-dashboard",
+    "member-dashboard",
+    "workspace-view",
+    "links-view",
+    "analytics-view",
+    "shared-view",
+    "trash-view",
+  ]) {
+    byId(id).hidden = !(viewIds[name] || []).includes(id);
+  }
+  document.querySelectorAll(".side-nav [data-app-view], #people-nav").forEach((item) => {
+    item.classList.toggle(
+      "active",
+      (item.dataset.appView || "people") === name,
+    );
+  });
+  byId("breadcrumb-current").textContent = {
+    overview: "Overview",
+    people: "People",
+    workspaces: "Workspaces",
+    links: "Links",
+    analytics: "Analytics",
+    shared: "Shared with me",
+    trash: "Trash",
+  }[name] || "Overview";
+  if (name === "links" && selectedWorkspaceId) loadWorkspaceData();
+  if (name === "analytics" && selectedWorkspaceId) loadAnalytics();
+  if (name === "trash" && selectedWorkspaceId) loadTrash();
+  if (name === "shared") loadSharedLinks();
+}
+
+async function navigateToAppView(name) {
+  if (!accessToken) return;
+  try {
+    await api("/workspaces/context", { token: accessToken });
+  } catch {
+    // api() clears the session and returns to login when the account is disabled.
+    return;
+  }
+  if (accessToken) showAppView(name);
+}
+
+document.querySelectorAll(".side-nav [data-app-view]").forEach((button) => {
+  button.addEventListener("click", () => navigateToAppView(button.dataset.appView));
+});
+byId("people-nav").addEventListener("click", () => {
+  if (isAdmin) navigateToAppView("people");
+});
+byId("workspace-picker").addEventListener("change", async (event) => {
+  selectedWorkspaceId = Number(event.currentTarget.value);
+  const workspace = selectedWorkspace();
+  setProfile(
+    workspaceContext.user_name,
+    workspaceContext.email,
+    workspace?.role || workspaceContext.company_role,
+  );
+  await loadWorkspaceData();
+  if (appView === "trash") {
+    if (selectedWorkspaceRole === "viewer") showAppView("links");
+    else await loadTrash();
+  }
+  if (appView === "analytics") {
+    await loadAnalytics();
+  }
+});
+
+function renderWorkspaceCards() {
+  const list = byId("workspace-list");
+  list.replaceChildren();
+  workspaces.forEach((workspace) => {
+    const card = document.createElement("article");
+    card.className = "workspace-card";
+    const title = document.createElement("h3");
+    title.textContent = workspace.name;
+    const description = document.createElement("p");
+    description.textContent = workspace.description || "No description provided.";
+    const role = document.createElement("span");
+    role.className = "role-label";
+    role.textContent = workspace.role;
+    const count = document.createElement("span");
+    count.className = "role-label";
+    count.textContent = `${workspace.member_count} people`;
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "row-action";
+    open.dataset.workspaceId = String(workspace.workspace_id);
+    open.textContent = "Open workspace";
+    card.append(title, description, role, count, open);
+    list.append(card);
+  });
+}
+
+async function loadSelectableUsers(workspaceId = null) {
+  const path = workspaceId
+    ? `/workspaces/${workspaceId}/available-users`
+    : "/workspaces/selectable-users";
+  return api(path, { token: accessToken });
+}
+
+function fillUserSelect(select, people, placeholder) {
+  select.replaceChildren();
+  if (placeholder) select.add(new Option(placeholder, ""));
+  people.forEach((person) => {
+    select.add(
+      new Option(`${person.user_name} · ${person.email}`, String(person.user_id)),
+    );
+  });
+}
+
+function fillWorkspaceRoleSelect(select, selectedRole = "", placeholder = "") {
+  select.replaceChildren();
+  if (placeholder) select.add(new Option(placeholder, ""));
+  workspaceRoles.forEach((role) => {
+    select.add(new Option(`${role[0].toUpperCase()}${role.slice(1)}`, role));
+  });
+  select.value = selectedRole;
+  select.disabled = workspaceRoles.length === 0;
+}
+
+async function loadWorkspaceData() {
+  const workspace = selectedWorkspace();
+  if (!workspace) {
+    workspaceRoles = [];
+    fillWorkspaceRoleSelect(
+      byId("new-member-workspace-role"),
+      "",
+      "Choose a workspace role",
+    );
+    byId("workspace-members-panel").hidden = true;
+    byId("links-title").textContent = "Links";
+    currentWorkspaceLinks = [];
+    renderLinks();
+    return;
+  }
+  selectedWorkspaceRole = workspace.role;
+  byId("workspace-members-title").textContent = `People in ${workspace.name}`;
+  byId("links-title").textContent = `Links in ${workspace.name}`;
+  byId("export-links").hidden = workspace.role === "viewer";
+  byId("create-link-form").hidden = workspace.role === "viewer";
+  document.querySelector('[data-app-view="trash"]').hidden = workspace.role === "viewer";
+  document.querySelector('[data-app-view="analytics"]').hidden = false;
+  byId("show-edit-workspace").hidden = workspace.role !== "coordinator";
+  byId("workspace-members-panel").hidden = false;
+  byId("add-workspace-member-form").hidden = workspace.role !== "coordinator";
+
+  const isCoordinator = workspace.role === "coordinator";
+  const [members, links, availableRoles, availableUsers] = await Promise.all([
+    api(`/workspaces/${workspace.workspace_id}/members`, { token: accessToken }),
+    api(`/workspaces/${workspace.workspace_id}/links`, { token: accessToken }),
+    isCoordinator
+      ? api("/workspaces/roles", { token: accessToken })
+      : Promise.resolve([]),
+    isCoordinator
+      ? loadSelectableUsers(workspace.workspace_id)
+      : Promise.resolve([]),
+  ]);
+  workspaceRoles = availableRoles;
+  fillWorkspaceRoleSelect(
+    byId("new-member-workspace-role"),
+    "",
+    "Choose a workspace role",
+  );
+  currentWorkspaceLinks = links;
+  renderWorkspaceMembers(members);
+  renderLinks();
+  if (isCoordinator) {
+    fillUserSelect(
+      byId("available-workspace-user"),
+      availableUsers,
+      availableUsers.length ? "Choose an account" : "No active accounts to add",
+    );
+  }
+  renderWorkspaceCards();
+}
+
+async function loadAnalytics() {
+  const workspace = selectedWorkspace();
+  if (!workspace) return;
+  const days = Number(byId("analytics-period").value);
+  const message = byId("analytics-message");
+  message.textContent = "";
+  byId("analytics-title").textContent = `Link analytics · ${workspace.name}`;
+  byId("analytics-scope").textContent = "Clicks over time for the selected workspace.";
+  byId("analytics-period-caption").textContent = `In the last ${days} days`;
+  try {
+    const data = await api(
+      `/workspaces/${workspace.workspace_id}/analytics?days=${days}`,
+      { token: accessToken },
+    );
+    byId("analytics-scope").textContent =
+      "Analytics for all active links in this workspace.";
+    byId("analytics-total-clicks").textContent = String(data.total_clicks);
+
+    const chart = byId("analytics-chart");
+    chart.replaceChildren();
+    const maxClicks = Math.max(1, ...data.clicks_by_day.map((item) => item.clicks));
+    data.clicks_by_day.forEach((item, index) => {
+      const bar = document.createElement("div");
+      bar.className = "analytics-bar";
+      bar.title = `${item.date}: ${item.clicks} ${item.clicks === 1 ? "click" : "clicks"}`;
+      bar.setAttribute("aria-label", bar.title);
+      const fill = document.createElement("span");
+      fill.style.height = `${Math.max(item.clicks ? 4 : 0, (item.clicks / maxClicks) * 100)}%`;
+      const label = document.createElement("small");
+      label.textContent = index === 0 || index === data.clicks_by_day.length - 1
+        || index % Math.ceil(data.clicks_by_day.length / 6) === 0
+        ? new Date(`${item.date}T00:00:00`).toLocaleDateString(undefined, {
+          month: "short",
+          day: "numeric",
+        })
+        : "";
+      bar.append(fill, label);
+      chart.append(bar);
+    });
+
+    const rows = byId("analytics-link-rows");
+    rows.replaceChildren();
+    data.top_links.forEach((item) => {
+      const row = document.createElement("tr");
+      const title = document.createElement("td");
+      title.textContent = item.title || "Untitled link";
+      const alias = document.createElement("td");
+      alias.textContent = `/${item.alias}`;
+      const clicks = document.createElement("td");
+      clicks.textContent = String(item.clicks);
+      row.append(title, alias, clicks);
+      rows.append(row);
+    });
+    byId("analytics-empty").hidden = data.total_clicks > 0;
+  } catch (error) {
+    setMessage(message, error.message);
+  }
+}
+
+byId("analytics-period").addEventListener("change", loadAnalytics);
+
+function renderWorkspaceMembers(members) {
+  const body = byId("workspace-member-rows");
+  body.replaceChildren();
+  members.forEach((member) => {
+    const row = document.createElement("tr");
+    const person = document.createElement("td");
+    const name = document.createElement("strong");
+    name.textContent = member.user_name;
+    const email = document.createElement("small");
+    email.textContent = member.email;
+    person.append(name, document.createElement("br"), email);
+    const companyRole = document.createElement("td");
+    companyRole.textContent = member.company_role;
+    const workspaceRole = document.createElement("td");
+    if (selectedWorkspaceRole === "coordinator") {
+      const select = document.createElement("select");
+      select.dataset.memberRole = String(member.user_id);
+      fillWorkspaceRoleSelect(select, member.workspace_role);
+      workspaceRole.append(select);
+    } else {
+      workspaceRole.textContent = member.workspace_role;
+    }
+    const status = document.createElement("td");
+    status.textContent = member.status;
+    const actions = document.createElement("td");
+    if (
+      selectedWorkspaceRole === "coordinator"
+      && member.user_id !== workspaceContext.user_id
+    ) {
+      const save = document.createElement("button");
+      save.type = "button";
+      save.className = "row-action";
+      save.dataset.memberAction = "update";
+      save.dataset.userId = String(member.user_id);
+      save.textContent = "Save role";
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "row-action danger";
+      remove.dataset.memberAction = "remove";
+      remove.dataset.userId = String(member.user_id);
+      remove.textContent = "Remove";
+      actions.append(save, remove);
+    }
+    row.append(person, companyRole, workspaceRole, status, actions);
+    body.append(row);
+  });
+}
+
+byId("workspace-list").addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-workspace-id]");
+  if (!button) return;
+  selectedWorkspaceId = Number(button.dataset.workspaceId);
+  renderWorkspacePicker();
+  await loadWorkspaceData();
+  showAppView("links");
+});
+
+byId("show-create-workspace").addEventListener("click", async () => {
+  const form = byId("create-workspace-form");
+  form.hidden = !form.hidden;
+  if (form.hidden) return;
+  try {
+    const people = await loadSelectableUsers();
+    fillUserSelect(byId("new-workspace-members"), people);
+    fillUserSelect(byId("new-workspace-viewers"), people);
+  } catch (error) {
+    setMessage(byId("workspace-create-message"), error.message);
+  }
+});
+byId("cancel-create-workspace").addEventListener("click", () => {
+  byId("create-workspace-form").hidden = true;
+  byId("create-workspace-form").reset();
+});
+
+byId("show-edit-workspace").addEventListener("click", () => {
+  const workspace = selectedWorkspace();
+  if (!workspace) return;
+  const form = byId("edit-workspace-form");
+  byId("edit-workspace-name").value = workspace.name;
+  byId("edit-workspace-description").value = workspace.description || "";
+  byId("workspace-edit-message").textContent = "";
+  form.hidden = !form.hidden;
+});
+
+byId("cancel-edit-workspace").addEventListener("click", () => {
+  byId("edit-workspace-form").hidden = true;
+  byId("edit-workspace-form").reset();
+});
+
+byId("edit-workspace-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const message = byId("workspace-edit-message");
+  const values = formValues(form);
+  setBusy(form, true, "Saving changes…");
+  try {
+    await api(`/workspaces/${selectedWorkspaceId}`, {
+      method: "PATCH",
+      token: accessToken,
+      body: JSON.stringify({
+        name: values.name.trim(),
+        description: values.description.trim(),
+      }),
+    });
+    form.hidden = true;
+    await refreshWorkspaceContext();
+    setMessage(message, "Workspace details updated.", "success");
+    showDashboardMessage("Workspace details updated.");
+  } catch (error) {
+    setMessage(message, error.message);
+  } finally {
+    setBusy(form, false);
+  }
+});
+
+byId("create-workspace-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const message = byId("workspace-create-message");
+  clearMessage(message);
+  setBusy(form, true, "Creating workspace…");
+  const memberIds = Array.from(byId("new-workspace-members").selectedOptions)
+    .map((option) => Number(option.value));
+  const viewerIds = Array.from(byId("new-workspace-viewers").selectedOptions)
+    .map((option) => Number(option.value));
+  try {
+    const workspace = await api("/workspaces", {
+      method: "POST",
+      token: accessToken,
+      body: JSON.stringify({
+        name: byId("new-workspace-name").value.trim(),
+        description: byId("new-workspace-description").value.trim(),
+        member_ids: Array.from(new Set([...memberIds, ...viewerIds])),
+        viewer_ids: viewerIds,
+      }),
+    });
+    form.reset();
+    form.hidden = true;
+    await refreshWorkspaceContext(workspace.workspace_id);
+    setMessage(message, "Workspace created.", "success");
+    showAppView("workspaces");
+  } catch (error) {
+    setMessage(message, error.message);
+  } finally {
+    setBusy(form, false);
+  }
+});
+
+async function refreshWorkspaceContext(preferredWorkspaceId = selectedWorkspaceId) {
+  workspaceContext = await api("/workspaces/context", { token: accessToken });
+  workspaces = workspaceContext.workspaces;
+  selectedWorkspaceId = workspaces.some(
+    (workspace) => workspace.workspace_id === preferredWorkspaceId,
+  )
+    ? preferredWorkspaceId
+    : workspaces[0]?.workspace_id || null;
+  renderWorkspacePicker();
+  renderWorkspaceCards();
+  setProfile(
+    workspaceContext.user_name,
+    workspaceContext.email,
+    selectedWorkspace()?.role || workspaceContext.company_role,
+  );
+  await loadWorkspaceData();
+}
+
+byId("add-workspace-member-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const values = formValues(event.currentTarget);
+  try {
+    await api(`/workspaces/${selectedWorkspaceId}/members`, {
+      method: "POST",
+      token: accessToken,
+      body: JSON.stringify({
+        user_id: Number(values.user_id),
+        role: values.role,
+      }),
+    });
+    event.currentTarget.reset();
+    await refreshWorkspaceContext();
+    showDashboardMessage("Person added to the workspace.");
+  } catch (error) {
+    showDashboardMessage(error.message, "error");
+  }
+});
+
+byId("workspace-member-rows").addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-member-action]");
+  if (!button) return;
+  const userId = Number(button.dataset.userId);
+  try {
+    if (button.dataset.memberAction === "remove") {
+      if (!window.confirm("Remove this person from the workspace?")) return;
+      await api(`/workspaces/${selectedWorkspaceId}/members/${userId}`, {
+        method: "DELETE",
+        token: accessToken,
+      });
+    } else {
+      const role = byId("workspace-member-rows")
+        .querySelector(`[data-member-role="${userId}"]`).value;
+      await api(`/workspaces/${selectedWorkspaceId}/members/${userId}`, {
+        method: "PATCH",
+        token: accessToken,
+        body: JSON.stringify({ role }),
+      });
+    }
+    await refreshWorkspaceContext();
+    showDashboardMessage("Workspace membership updated.");
+  } catch (error) {
+    showDashboardMessage(error.message, "error");
+  }
+});
+
+function linkAction(label, action, linkId, danger = false) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = `row-action${danger ? " danger" : ""}`;
+  button.dataset.linkAction = action;
+  button.dataset.linkId = String(linkId);
+  button.textContent = label;
+  return button;
+}
+
+function canManageLink(link) {
+  return selectedWorkspaceRole === "coordinator"
+    || (selectedWorkspaceRole === "member"
+      && link.created_by_user_id === workspaceContext?.user_id);
+}
+
+function canAttemptLinkEdit() {
+  return selectedWorkspaceRole === "coordinator" || selectedWorkspaceRole === "member";
+}
+
+function renderLinks() {
+  const body = byId("link-rows");
+  body.replaceChildren();
+  const query = byId("link-search").value.trim().toLowerCase();
+  const visibleLinks = currentWorkspaceLinks
+    .filter((link) => (
+      `${link.title} ${link.alias} ${link.destination_url}`
+        .toLowerCase()
+        .includes(query)
+    ))
+    .sort((left, right) => {
+      switch (byId("link-sort").value) {
+        case "oldest":
+          return new Date(left.created_at) - new Date(right.created_at);
+        case "title":
+          return (left.title || left.alias).localeCompare(right.title || right.alias);
+        case "clicks":
+          return (right.click_count ?? -1) - (left.click_count ?? -1);
+        default:
+          return new Date(right.created_at) - new Date(left.created_at);
+      }
+    });
+  byId("links-empty").hidden = currentWorkspaceLinks.length > 0;
+  byId("links-no-matches").hidden = currentWorkspaceLinks.length === 0 || visibleLinks.length > 0;
+  byId("link-results-count").textContent =
+    `${visibleLinks.length} ${visibleLinks.length === 1 ? "link" : "links"}`;
+  visibleLinks.forEach((link) => {
+    const row = document.createElement("tr");
+    const title = document.createElement("td");
+    const name = document.createElement("strong");
+    name.textContent = link.title || "Untitled link";
+    const owner = document.createElement("small");
+    owner.textContent = `Created ${new Date(link.created_at).toLocaleDateString()}`;
+    title.append(name, document.createElement("br"), owner);
+    const aliasCell = document.createElement("td");
+    const shortUrl = document.createElement("a");
+    shortUrl.className = "link-open";
+    shortUrl.href = `${API_BASE}/r/${encodeURIComponent(link.alias)}`;
+    shortUrl.target = "_blank";
+    shortUrl.rel = "noopener noreferrer";
+    shortUrl.textContent = `/${link.alias}`;
+    aliasCell.append(shortUrl);
+    const destination = document.createElement("td");
+    const destinationLink = document.createElement("a");
+    destinationLink.className = "link-open";
+    destinationLink.href = link.destination_url;
+    destinationLink.target = "_blank";
+    destinationLink.rel = "noopener noreferrer";
+    destinationLink.textContent = link.destination_url;
+    destination.append(destinationLink);
+    const rateLimit = document.createElement("td");
+    rateLimit.textContent = Number.isInteger(link.rate_limit_requests)
+      ? `${link.rate_limit_requests} requests`
+      : "Unavailable";
+    rateLimit.title = "Applied separately per IP and authenticated user";
+    const rateWindow = document.createElement("td");
+    rateWindow.textContent = Number.isInteger(link.rate_limit_window_seconds)
+      ? `${link.rate_limit_window_seconds} seconds`
+      : "Unavailable";
+    const clicks = document.createElement("td");
+    clicks.textContent = link.click_count == null ? "—" : String(link.click_count);
+    const qrCell = document.createElement("td");
+    const qrImage = document.createElement("img");
+    qrImage.src = `${API_BASE}/r/${encodeURIComponent(link.alias)}/qr.svg?v=${Date.now()}`;
+    qrImage.alt = `QR code for ${link.alias}`;
+    qrImage.className = "link-qr-thumbnail";
+    const qrButton = document.createElement("button");
+    qrButton.type = "button";
+    qrButton.className = "row-action qr-row-button";
+    qrButton.dataset.linkAction = "qr";
+    qrButton.dataset.linkId = String(link.link_id);
+    qrButton.textContent = "View QR";
+    qrCell.append(qrImage, qrButton);
+    const actions = document.createElement("td");
+    const buttons = document.createElement("div");
+    buttons.className = "row-actions";
+    buttons.append(linkAction("Details", "details", link.link_id));
+    if (canAttemptLinkEdit()) {
+      buttons.append(linkAction("Edit", "edit", link.link_id));
+    }
+    if (canManageLink(link)) {
+      buttons.append(
+        linkAction("Share", "share", link.link_id),
+        linkAction("Trash", "trash", link.link_id, true),
+      );
+    }
+    actions.append(buttons);
+    row.append(
+      title,
+      aliasCell,
+      destination,
+      rateLimit,
+      rateWindow,
+      clicks,
+      qrCell,
+      actions,
+    );
+    body.append(row);
+  });
+  byId("export-links").dataset.workspaceId = String(selectedWorkspaceId || "");
+}
+
+byId("link-search").addEventListener("input", renderLinks);
+byId("link-sort").addEventListener("change", renderLinks);
+
+byId("create-link-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const values = formValues(form);
+  try {
+    await api("/links", {
+      method: "POST",
+      token: accessToken,
+      body: JSON.stringify({
+        workspace_id: selectedWorkspaceId,
+        title: values.title.trim(),
+        destination_url: values.destination_url.trim(),
+        alias: values.alias.trim(),
+        rate_limit_requests: Number(values.rate_limit_requests),
+        rate_limit_window_seconds: Number(values.rate_limit_window_seconds),
+      }),
+    });
+    form.reset();
+    await loadWorkspaceData();
+    showDashboardMessage("Link created.");
+  } catch (error) {
+    setMessage(byId("link-create-message"), error.message);
+  }
+});
+
+byId("link-rows").addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-link-action]");
+  if (!button) return;
+  const linkId = Number(button.dataset.linkId);
+  const link = currentWorkspaceLinks.find((item) => item.link_id === linkId);
+  if (!link) return;
+  if (button.dataset.linkAction === "details" || button.dataset.linkAction === "edit") {
+    await showLinkDetails(link, button.dataset.linkAction === "edit");
+  } else if (button.dataset.linkAction === "qr") {
+    showQrDialog(link);
+  } else if (button.dataset.linkAction === "share") {
+    await showShareDialog(link);
+  } else if (button.dataset.linkAction === "trash") {
+    if (!window.confirm(`Move "${link.title || link.alias}" to trash?`)) return;
+    try {
+      await api(`/links/${linkId}`, { method: "DELETE", token: accessToken });
+      await loadWorkspaceData();
+      showDashboardMessage("Link moved to trash.");
+    } catch (error) {
+      showDashboardMessage(error.message, "error");
+    }
+  }
+});
+
+function showQrDialog(link) {
+  const qrUrl = `${API_BASE}/r/${encodeURIComponent(link.alias)}/qr.svg`;
+  byId("qr-dialog-title").textContent = `QR code · ${link.title || link.alias}`;
+  byId("qr-dialog-image").src = `${qrUrl}?v=${Date.now()}`;
+  byId("qr-dialog-url").textContent = `${API_BASE}/r/${link.alias}`;
+  byId("download-qr-dialog").onclick = () => downloadLinkQr(link);
+  byId("qr-dialog").showModal();
+}
+
+async function showLinkDetails(link, editMode = false) {
+  activeDialogLinkId = link.link_id;
+  byId("link-dialog-title").textContent = link.title || "Link details";
+  byId("link-detail-message").textContent = "";
+  byId("link-edit-form").hidden = !editMode;
+  byId("edit-link-title").value = link.title;
+  byId("edit-link-destination").value = link.destination_url;
+  byId("edit-link-alias").value = link.alias;
+  byId("edit-link-rate-limit-requests").value = link.rate_limit_requests;
+  byId("edit-link-rate-limit-window").value = link.rate_limit_window_seconds;
+  const content = byId("link-detail-content");
+  content.replaceChildren();
+  const details = document.createElement("dl");
+  details.className = "dialog-link-meta";
+  const detailItems = [
+    ["Short link", `${API_BASE}/r/${link.alias}`],
+    ["Destination", link.destination_url],
+    ["Clicks", link.click_count == null ? "Not available" : String(link.click_count)],
+    [
+      "Rate limit",
+      `${link.rate_limit_requests} requests per ${link.rate_limit_window_seconds} seconds per IP and authenticated user`,
+    ],
+    ["Created", new Date(link.created_at).toLocaleString()],
+  ];
+  detailItems.forEach(([label, value], index) => {
+    const term = document.createElement("dt");
+    term.textContent = label;
+    const description = document.createElement("dd");
+    if (index < 2) {
+      const anchor = document.createElement("a");
+      anchor.href = value;
+      anchor.target = "_blank";
+      anchor.rel = "noopener noreferrer";
+      anchor.textContent = value;
+      description.append(anchor);
+    } else {
+      description.textContent = value;
+    }
+    details.append(term, description);
+  });
+  content.append(details);
+  const qrSection = document.createElement("section");
+  qrSection.className = "link-qr-section";
+  const qrHeading = document.createElement("h3");
+  qrHeading.textContent = "QR code";
+  const qrImage = document.createElement("img");
+  qrImage.className = "link-qr-image";
+  qrImage.alt = `QR code for ${link.alias}`;
+  qrImage.hidden = true;
+  const qrStatus = document.createElement("p");
+  qrStatus.className = "field-hint";
+  qrStatus.textContent = "Loading QR code…";
+  const qrButton = document.createElement("button");
+  qrButton.type = "button";
+  qrButton.className = "row-action";
+  qrButton.textContent = "Download QR";
+  qrButton.hidden = true;
+  qrButton.addEventListener("click", () => downloadLinkQr(link));
+  qrSection.append(qrHeading, qrStatus, qrImage, qrButton);
+  content.append(qrSection);
+  qrImage.src = `${API_BASE}/r/${encodeURIComponent(link.alias)}/qr.svg`;
+  qrImage.onload = () => {
+    qrStatus.hidden = true;
+    qrButton.hidden = false;
+  };
+  qrImage.onerror = () => {
+    qrStatus.textContent = "QR code could not be loaded.";
+  };
+  qrImage.hidden = false;
+  const canManage = canManageLink(link);
+  if (!canManage) {
+    const editNotice = document.createElement("p");
+    editNotice.className = "form-message info";
+    editNotice.textContent = selectedWorkspaceRole === "viewer"
+      ? "Your Viewer role is read-only. Ask a workspace coordinator to edit this link."
+      : "Members can edit only links they created. Ask a workspace coordinator to edit this link.";
+    content.append(editNotice);
+  }
+  if (canAttemptLinkEdit() && !editMode) {
+    const edit = linkAction("Edit link", "edit", link.link_id);
+    edit.addEventListener("click", () => {
+      byId("link-edit-form").hidden = false;
+    });
+    content.append(edit);
+  }
+  try {
+    const activity = await api(`/links/${link.link_id}/activity`, { token: accessToken });
+    const heading = document.createElement("h3");
+    heading.textContent = "Recent activity";
+    const list = document.createElement("ul");
+    list.className = "activity-list";
+    activity.forEach((item) => {
+      const entry = document.createElement("li");
+      const action = document.createElement("span");
+      action.textContent = item.action;
+      const time = document.createElement("time");
+      time.textContent = new Date(item.created_at).toLocaleString();
+      entry.append(action, time);
+      list.append(entry);
+    });
+    if (!activity.length) {
+      const empty = document.createElement("li");
+      empty.textContent = "No activity recorded yet.";
+      list.append(empty);
+    }
+    content.append(heading, list);
+  } catch (error) {
+    if (error.status !== 403) setMessage(byId("link-detail-message"), error.message);
+  }
+  byId("link-dialog").showModal();
+}
+
+async function downloadLinkQr(link) {
+  try {
+    const response = await fetch(
+      `${API_BASE}/r/${encodeURIComponent(link.alias)}/qr.svg`,
+    );
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null);
+      throw new Error(detailFromResponse(payload, `QR download failed (${response.status}).`));
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const download = document.createElement("a");
+    download.href = url;
+    download.download = `${link.alias}-qr.svg`;
+    download.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    setMessage(byId("link-detail-message"), error.message);
+  }
+}
+
+byId("link-edit-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const values = formValues(event.currentTarget);
+  try {
+    await api(`/links/${activeDialogLinkId}`, {
+      method: "PATCH",
+      token: accessToken,
+      body: JSON.stringify({
+        title: values.title.trim(),
+        destination_url: values.destination_url.trim(),
+        alias: values.alias.trim(),
+        rate_limit_requests: Number(values.rate_limit_requests),
+        rate_limit_window_seconds: Number(values.rate_limit_window_seconds),
+      }),
+    });
+    byId("link-dialog").close();
+    await loadWorkspaceData();
+    showDashboardMessage("Link updated.");
+  } catch (error) {
+    setMessage(byId("link-detail-message"), error.message);
+  }
+});
+
+async function showShareDialog(link) {
+  activeDialogLinkId = link.link_id;
+  byId("share-message").textContent = "";
+  byId("share-link-form").reset();
+  try {
+    const [viewers, shares] = await Promise.all([
+      api(`/links/${link.link_id}/shareable-viewers`, { token: accessToken }),
+      api(`/links/${link.link_id}/shares`, { token: accessToken }),
+    ]);
+    fillUserSelect(
+      byId("share-viewer"),
+      viewers,
+      viewers.length ? "Choose a Viewer" : "No eligible Viewers available",
+    );
+    renderShares(shares);
+    if (!byId("share-dialog").open) byId("share-dialog").showModal();
+  } catch (error) {
+    showDashboardMessage(error.message, "error");
+  }
+}
+
+function renderShares(shares) {
+  const list = byId("share-list");
+  list.replaceChildren();
+  shares.forEach((share) => {
+    const item = document.createElement("li");
+    const identity = document.createElement("span");
+    identity.textContent = `${share.viewer_name} · ${share.viewer_email}`;
+    const expiry = document.createElement("small");
+    expiry.textContent = share.expires_at
+      ? `Expires ${new Date(share.expires_at).toLocaleDateString()}`
+      : "Never expires";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.dataset.shareId = String(share.share_id);
+    remove.textContent = "Remove";
+    item.append(identity, expiry, remove);
+    list.append(item);
+  });
+  if (!shares.length) {
+    const empty = document.createElement("li");
+    empty.textContent = "This link has not been shared.";
+    list.append(empty);
+  }
+}
+
+byId("share-link-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const values = formValues(event.currentTarget);
+  try {
+    await api(`/links/${activeDialogLinkId}/shares`, {
+      method: "POST",
+      token: accessToken,
+      body: JSON.stringify({
+        viewer_user_id: Number(values.viewer_user_id),
+        expires_in_days: values.expires_in_days ? Number(values.expires_in_days) : null,
+      }),
+    });
+    await showShareDialog(
+      currentWorkspaceLinks.find((link) => link.link_id === activeDialogLinkId),
+    );
+    showDashboardMessage("Link shared with the Viewer.");
+  } catch (error) {
+    setMessage(byId("share-message"), error.message);
+  }
+});
+
+byId("share-list").addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-share-id]");
+  if (!button) return;
+  try {
+    await api(`/links/${activeDialogLinkId}/shares/${button.dataset.shareId}`, {
+      method: "DELETE",
+      token: accessToken,
+    });
+    await showShareDialog(
+      currentWorkspaceLinks.find((link) => link.link_id === activeDialogLinkId),
+    );
+    showDashboardMessage("Link share removed.");
+  } catch (error) {
+    setMessage(byId("share-message"), error.message);
+  }
+});
+
+async function loadSharedLinks() {
+  try {
+    sharedLinks = await api("/links/shared-with-me", { token: accessToken });
+    const list = byId("shared-link-list");
+    list.replaceChildren();
+    sharedLinks.forEach((link) => {
+      const card = document.createElement("article");
+      card.className = "shared-link-card";
+      const title = document.createElement("h3");
+      title.textContent = link.title || link.alias;
+      const destination = document.createElement("p");
+      destination.textContent = link.destination_url;
+      const workspace = document.createElement("p");
+      workspace.textContent = `Workspace: ${link.workspace_name || "—"}`;
+      const sharedBy = document.createElement("p");
+      sharedBy.textContent = `Shared by: ${link.shared_by_name || "—"}`;
+      const sharedAt = document.createElement("p");
+      sharedAt.textContent = `Shared: ${link.shared_at
+        ? new Date(link.shared_at).toLocaleString()
+        : "—"}`;
+      const expiry = document.createElement("p");
+      expiry.className = "share-expiry-info";
+      expiry.textContent = link.share_expires_at
+        ? `Access expires: ${new Date(link.share_expires_at).toLocaleString()}`
+        : "Access does not expire";
+      const open = document.createElement("a");
+      open.className = "row-action";
+      open.href = `${API_BASE}/r/${encodeURIComponent(link.alias)}`;
+      open.target = "_blank";
+      open.rel = "noopener noreferrer";
+      open.textContent = "Open link";
+      const clicks = document.createElement("p");
+      clicks.textContent = link.click_count == null ? "Stats are not available for shared links." : `${link.click_count} clicks`;
+      card.append(title, destination, workspace, sharedBy, sharedAt, expiry, clicks, open);
+      list.append(card);
+    });
+    byId("shared-empty").hidden = sharedLinks.length > 0;
+  } catch (error) {
+    showDashboardMessage(error.message, "error");
+  }
+}
+
+async function loadTrash() {
+  if (!selectedWorkspaceId || selectedWorkspaceRole === "viewer") {
+    trashedLinks = [];
+    renderTrash();
+    return;
+  }
+  try {
+    trashedLinks = await api(
+      `/workspaces/${selectedWorkspaceId}/links/trash`,
+      { token: accessToken },
+    );
+    renderTrash();
+  } catch (error) {
+    showDashboardMessage(error.message, "error");
+  }
+}
+
+function renderTrash() {
+  const body = byId("trash-rows");
+  body.replaceChildren();
+  byId("trash-empty").hidden = trashedLinks.length > 0;
+  trashedLinks.forEach((link) => {
+    const row = document.createElement("tr");
+    const title = document.createElement("td");
+    title.textContent = link.title || "Untitled link";
+    const alias = document.createElement("td");
+    alias.textContent = link.alias;
+    const deleted = document.createElement("td");
+    deleted.textContent = link.deleted_at
+      ? new Date(link.deleted_at).toLocaleString()
+      : "";
+    const actions = document.createElement("td");
+    const restore = linkAction("Restore", "restore", link.link_id);
+    actions.append(restore);
+    row.append(title, alias, deleted, actions);
+    body.append(row);
+  });
+}
+
+byId("trash-rows").addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-link-action='restore']");
+  if (!button) return;
+  try {
+    await api(`/links/${button.dataset.linkId}/restore`, {
+      method: "POST",
+      token: accessToken,
+    });
+    await loadTrash();
+    await loadWorkspaceData();
+    showDashboardMessage("Link restored.");
+  } catch (error) {
+    showDashboardMessage(error.message, "error");
+  }
+});
+
+byId("export-links").addEventListener("click", async () => {
+  if (!selectedWorkspaceId) return;
+  try {
+    const response = await fetch(
+      `${API_BASE}/workspaces/${selectedWorkspaceId}/links/export.csv`,
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+    );
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null);
+      throw new Error(detailFromResponse(payload, `Export failed (${response.status}).`));
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const download = document.createElement("a");
+    download.href = url;
+    download.download = `workspace-${selectedWorkspaceId}-links.csv`;
+    download.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    showDashboardMessage(error.message, "error");
+  }
+});
 
 function renderRoles() {
   const roleSelect = byId("member-role");
@@ -726,6 +1781,14 @@ function signOut() {
   users = [];
   roles = [];
   isAdmin = false;
+  workspaceContext = null;
+  workspaces = [];
+  selectedWorkspaceId = null;
+  selectedWorkspaceRole = null;
+  currentWorkspaceLinks = [];
+  sharedLinks = [];
+  trashedLinks = [];
+  activeDialogLinkId = null;
   byId("login-form").reset();
   byId("credential-reveal").hidden = true;
   showAuthShell();
@@ -742,6 +1805,7 @@ function handlePasswordLink() {
   passwordResetMode = "link";
   byId("reset-otp-fields").hidden = true;
   byId("reset-otp-code").required = false;
+  byId("reset-otp-attempts").hidden = true;
 
   url.searchParams.delete("reset_password");
   url.searchParams.delete("setup_password");

@@ -4,9 +4,12 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#10172b">
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="0">
     <title>Snip | Workspace access</title>
-    <link rel="stylesheet" href="./styles.css">
-    <script src="./app.js" defer></script>
+    <link rel="stylesheet" href="./styles.css?v=20261218-2">
+    <script src="./app.js?v=20261218-5" defer></script>
   </head>
   <body>
     <main class="auth-layout" id="auth-layout">
@@ -145,6 +148,7 @@
                 <input id="reset-otp-email" name="email" type="email" autocomplete="email" readonly>
                 <label for="reset-otp-code">Six-digit code</label>
                 <input id="reset-otp-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="000000">
+                <p class="field-hint" id="reset-otp-attempts" role="status" aria-live="polite" hidden></p>
               </div>
               <label for="reset-new-password">New password</label>
               <input id="reset-new-password" name="new_password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
@@ -168,11 +172,17 @@
           <span class="workspace-avatar" id="workspace-avatar">S</span>
           <span><strong id="workspace-name">Your workspace</strong><small id="workspace-email">Signed in</small></span>
           <span class="switcher-caret">⌄</span>
+          <select id="workspace-picker" aria-label="Select workspace"></select>
         </div>
         <p class="nav-caption">WORKSPACE</p>
         <nav class="side-nav" aria-label="Workspace navigation">
-          <button type="button" class="nav-item active"><span aria-hidden="true">▦</span> Overview</button>
+          <button type="button" class="nav-item active" data-app-view="overview"><span aria-hidden="true">▦</span> Overview</button>
           <button type="button" class="nav-item" id="people-nav"><span aria-hidden="true">♧</span> People <span class="nav-count" id="nav-people-count">0</span></button>
+          <button type="button" class="nav-item" data-app-view="workspaces"><span aria-hidden="true">▣</span> Workspaces</button>
+          <button type="button" class="nav-item" data-app-view="links"><span aria-hidden="true">↗</span> Links</button>
+          <button type="button" class="nav-item" data-app-view="analytics"><span aria-hidden="true">▥</span> Analytics</button>
+          <button type="button" class="nav-item" data-app-view="shared"><span aria-hidden="true">⇢</span> Shared with me</button>
+          <button type="button" class="nav-item" data-app-view="trash"><span aria-hidden="true">▤</span> Trash</button>
         </nav>
         <div class="sidebar-bottom">
           <div class="sidebar-help"><span>?</span><div><strong>Need a hand?</strong><small>Ask your workspace admin</small></div></div>
@@ -182,7 +192,7 @@
 
       <section class="app-main">
         <header class="app-topbar">
-          <div class="breadcrumb">Workspace <span>/</span> <strong>Overview</strong></div>
+          <div class="breadcrumb">Workspace <span>/</span> <strong id="breadcrumb-current">Overview</strong></div>
           <div class="topbar-profile">
             <span class="profile-avatar" id="profile-avatar">S</span>
             <span><strong id="profile-name">Workspace user</strong><small id="profile-role">Member</small></span>
@@ -220,8 +230,9 @@
                   <input id="member-name" name="user_name" autocomplete="name" maxlength="50" placeholder="e.g. Alex Morgan" required>
                   <label for="member-email">Work email</label>
                   <input id="member-email" name="email" type="email" autocomplete="email" maxlength="150" placeholder="alex@company.com" required>
-                  <label for="member-role">Role</label>
+                  <label for="member-role">Teammate role</label>
                   <select id="member-role" name="role_id" required><option value="">Choose a role</option></select>
+                  <p class="field-hint">Choose from the roles configured for your workspace.</p>
                   <label for="member-delivery-method">First-time access</label>
                   <select id="member-delivery-method" name="delivery_method" required>
                     <option value="temporary_password">Temporary password</option>
@@ -263,9 +274,9 @@
               </div>
               <div class="role-list" id="role-list"></div>
               <form class="add-role-form" id="create-role-form">
-                <label for="role-name">Add a role</label>
+                <label for="role-name">Create a new role</label>
                 <input id="role-name" name="role_name" maxlength="50" placeholder="e.g. Editor" required>
-                <button class="secondary-button" type="submit">Add role</button>
+                <button class="secondary-button" type="submit">Create role</button>
               </form>
             </section>
           </section>
@@ -274,9 +285,167 @@
             <span class="member-welcome-icon">✓</span>
             <div><p class="eyebrow">YOU’RE ALL SET</p><h2>Welcome to your workspace</h2><p>Your account is active. Contact your workspace administrator if you need help with your access.</p></div>
           </section>
+
+          <section class="panel workspace-view" id="workspace-view" hidden>
+            <div class="panel-heading people-heading">
+              <div><h2>Workspaces</h2><p>Create a workspace and choose its members and access levels.</p></div>
+              <div class="workspace-header-actions">
+                <button class="quiet-button" type="button" id="show-edit-workspace" hidden>Edit selected</button>
+                <button class="primary-button compact-button" type="button" id="show-create-workspace">Create workspace</button>
+              </div>
+            </div>
+            <div class="workspace-grid" id="workspace-list"></div>
+            <form class="workspace-create-form" id="edit-workspace-form" hidden>
+              <h3>Edit selected workspace</h3>
+              <label for="edit-workspace-name">Workspace name</label>
+              <input id="edit-workspace-name" name="name" maxlength="100" required>
+              <label for="edit-workspace-description">Description</label>
+              <textarea id="edit-workspace-description" name="description" maxlength="1000" rows="3"></textarea>
+              <div class="form-actions"><button class="primary-button" type="submit">Save changes</button><button class="quiet-button" type="button" id="cancel-edit-workspace">Cancel</button></div>
+              <p class="form-message" id="workspace-edit-message" role="status" aria-live="polite"></p>
+            </form>
+            <form class="workspace-create-form" id="create-workspace-form" hidden>
+              <h3>Create a workspace</h3>
+              <label for="new-workspace-name">Workspace name</label>
+              <input id="new-workspace-name" name="name" maxlength="100" required>
+              <label for="new-workspace-description">Description</label>
+              <textarea id="new-workspace-description" name="description" maxlength="1000" rows="3"></textarea>
+              <label for="new-workspace-members">Add members</label>
+              <select id="new-workspace-members" name="member_ids" multiple size="5"></select>
+              <p class="field-hint">The creator becomes Coordinator. Select additional people as Members or Viewers below.</p>
+              <label for="new-workspace-viewers">Assign Viewer access</label>
+              <select id="new-workspace-viewers" name="viewer_ids" multiple size="5"></select>
+              <div class="form-actions"><button class="primary-button" type="submit">Create workspace</button><button class="quiet-button" type="button" id="cancel-create-workspace">Cancel</button></div>
+              <p class="form-message" id="workspace-create-message" role="status" aria-live="polite"></p>
+            </form>
+            <section class="workspace-members-panel" id="workspace-members-panel" hidden>
+              <div class="panel-heading people-heading">
+                <div><h3 id="workspace-members-title">People</h3><p>Workspace roles are separate from company roles.</p></div>
+              </div>
+              <form class="add-workspace-member" id="add-workspace-member-form">
+                <label for="available-workspace-user">Add an active company account</label>
+                <select id="available-workspace-user" name="user_id" required></select>
+                <label for="new-member-workspace-role">Workspace role</label>
+                <select id="new-member-workspace-role" name="role" required disabled>
+                  <option value="">Loading workspace roles…</option>
+                </select>
+                <button class="secondary-button" type="submit">Add person</button>
+              </form>
+              <div class="table-scroll">
+                <table class="people-table"><thead><tr><th>PERSON</th><th>COMPANY ROLE</th><th>WORKSPACE ROLE</th><th>STATUS</th><th class="actions-heading">ACTIONS</th></tr></thead><tbody id="workspace-member-rows"></tbody></table>
+              </div>
+            </section>
+          </section>
+
+          <section class="panel links-view" id="links-view" hidden>
+            <div class="panel-heading people-heading">
+              <div><h2 id="links-title">Links</h2><p>Create and manage links for the selected workspace.</p></div>
+              <button class="quiet-button" id="export-links" type="button">Export CSV</button>
+            </div>
+            <form class="create-link-form" id="create-link-form">
+              <div class="link-form-field"><label for="link-title">Link name</label><input id="link-title" name="title" maxlength="100" placeholder="Campaign or resource name"></div>
+              <div class="link-form-field"><label for="link-destination">Destination URL</label><input id="link-destination" name="destination_url" type="url" placeholder="https://example.com/page" required></div>
+              <div class="link-form-field"><label for="link-alias">Alias <small>(1–50 characters)</small></label><input id="link-alias" name="alias" maxlength="50" pattern="[A-Za-z0-9_\-]{1,50}" placeholder="spring-campaign" required></div>
+              <div class="link-form-field"><label for="link-rate-limit-requests">Redirect limit (requests)</label><input id="link-rate-limit-requests" name="rate_limit_requests" type="number" min="1" max="1000000" value="300" required></div>
+              <div class="link-form-field"><label for="link-rate-limit-window">Within (seconds)</label><input id="link-rate-limit-window" name="rate_limit_window_seconds" type="number" min="1" max="86400" value="60" required></div>
+              <button class="primary-button" type="submit">Create link</button>
+              <p class="form-message" id="link-create-message" role="status" aria-live="polite"></p>
+            </form>
+            <div class="link-toolbar">
+              <label class="search-box"><span aria-hidden="true">⌕</span><input id="link-search" type="search" placeholder="Search title, alias, or URL"></label>
+              <label class="link-sort-label" for="link-sort">Sort by</label>
+              <select id="link-sort">
+                <option value="newest">Newest first</option>
+                <option value="oldest">Oldest first</option>
+                <option value="title">Title A–Z</option>
+                <option value="clicks">Most clicks</option>
+              </select>
+              <span class="table-total" id="link-results-count"></span>
+            </div>
+            <div class="table-scroll">
+              <table class="people-table"><thead><tr><th>LINK</th><th>ALIAS</th><th>DESTINATION</th><th>RATE LIMIT</th><th>WINDOW</th><th>CLICKS</th><th>QR</th><th class="actions-heading">ACTIONS</th></tr></thead><tbody id="link-rows"></tbody></table>
+            </div>
+            <div class="empty-state" id="links-empty" hidden><span>↗</span><strong>No links yet</strong><p>Create a link to get started.</p></div>
+            <div class="empty-state" id="links-no-matches" hidden><span>⌕</span><strong>No matching links</strong><p>Try a different search or sort option.</p></div>
+          </section>
+
+          <section class="panel analytics-view" id="analytics-view" hidden>
+            <div class="panel-heading people-heading">
+              <div><h2 id="analytics-title">Link analytics</h2><p id="analytics-scope">Clicks over time for the selected workspace.</p></div>
+              <label class="analytics-period-label" for="analytics-period">Period</label>
+              <select id="analytics-period"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select>
+            </div>
+            <div class="analytics-summary">
+              <article class="analytics-total-card"><span>Total clicks</span><strong id="analytics-total-clicks">0</strong><small id="analytics-period-caption">In the last 30 days</small></article>
+              <section class="analytics-chart-panel">
+                <h3>Clicks by day</h3>
+                <div class="analytics-chart" id="analytics-chart" role="img" aria-label="Daily link clicks"></div>
+              </section>
+            </div>
+            <section class="analytics-top-links">
+              <h3>Top links</h3>
+              <div class="table-scroll"><table class="people-table"><thead><tr><th>LINK</th><th>ALIAS</th><th>CLICKS</th></tr></thead><tbody id="analytics-link-rows"></tbody></table></div>
+              <div class="empty-state" id="analytics-empty" hidden><span>▥</span><strong>No clicks in this period</strong><p>Link visits will be summarized here.</p></div>
+            </section>
+            <p class="form-message" id="analytics-message" role="status" aria-live="polite"></p>
+          </section>
+
+          <section class="panel shared-view" id="shared-view" hidden>
+            <div class="panel-heading people-heading"><div><h2>Shared with me</h2><p>Active links shared directly with your account.</p></div></div>
+            <div class="link-card-list" id="shared-link-list"></div>
+            <div class="empty-state" id="shared-empty" hidden><span>⇢</span><strong>No shared links</strong><p>Links shared with you will appear here.</p></div>
+          </section>
+
+          <section class="panel trash-view" id="trash-view" hidden>
+            <div class="panel-heading people-heading"><div><h2>Trash</h2><p>Restore links removed from the selected workspace.</p></div></div>
+            <div class="table-scroll">
+              <table class="people-table"><thead><tr><th>LINK</th><th>ALIAS</th><th>DELETED</th><th class="actions-heading">ACTIONS</th></tr></thead><tbody id="trash-rows"></tbody></table>
+            </div>
+            <div class="empty-state" id="trash-empty" hidden><span>▤</span><strong>Trash is empty</strong><p>Deleted links will appear here.</p></div>
+          </section>
         </div>
         <footer class="app-footer">© <span data-current-year></span> Snip <span>·</span> Workspace access</footer>
       </section>
     </main>
+
+    <dialog class="app-dialog" id="link-dialog">
+      <form method="dialog" class="dialog-close-form"><button class="dialog-close" aria-label="Close">×</button></form>
+      <h2 id="link-dialog-title">Link details</h2>
+      <div id="link-detail-content"></div>
+      <form class="link-edit-form" id="link-edit-form" hidden>
+        <label for="edit-link-title">Link name</label><input id="edit-link-title" name="title" maxlength="100">
+        <label for="edit-link-destination">Destination URL</label><input id="edit-link-destination" name="destination_url" type="url" required>
+        <label for="edit-link-alias">Alias</label><input id="edit-link-alias" name="alias" maxlength="50" pattern="[A-Za-z0-9_\-]{1,50}" required>
+        <label for="edit-link-rate-limit-requests">Redirect limit (requests per IP and authenticated user)</label><input id="edit-link-rate-limit-requests" name="rate_limit_requests" type="number" min="1" max="1000000" required>
+        <label for="edit-link-rate-limit-window">Within (seconds)</label><input id="edit-link-rate-limit-window" name="rate_limit_window_seconds" type="number" min="1" max="86400" required>
+        <button class="primary-button" type="submit">Save changes</button>
+      </form>
+      <p class="form-message" id="link-detail-message" role="status" aria-live="polite"></p>
+    </dialog>
+
+    <dialog class="app-dialog qr-dialog" id="qr-dialog">
+      <form method="dialog" class="dialog-close-form"><button class="dialog-close" aria-label="Close">×</button></form>
+      <h2 id="qr-dialog-title">Link QR code</h2>
+      <div class="qr-dialog-content">
+        <img id="qr-dialog-image" class="link-qr-image" alt="Short link QR code">
+        <p id="qr-dialog-url" class="qr-dialog-url"></p>
+        <button class="primary-button" id="download-qr-dialog" type="button">Download QR</button>
+      </div>
+    </dialog>
+
+    <dialog class="app-dialog" id="share-dialog">
+      <form method="dialog" class="dialog-close-form"><button class="dialog-close" aria-label="Close">×</button></form>
+      <h2>Share link with a Viewer</h2>
+      <form id="share-link-form">
+        <label for="share-viewer">Active Viewer</label><select id="share-viewer" name="viewer_user_id" required></select>
+        <p class="field-hint">Only active Viewers from another workspace can receive a direct share. Add Members to the workspace instead.</p>
+        <label for="share-expiry">Access expires</label>
+        <select id="share-expiry" name="expires_in_days"><option value="">Never</option><option value="7">After 7 days</option><option value="30">After 30 days</option></select>
+        <button class="primary-button" type="submit">Share link</button>
+      </form>
+      <h3>Current shares</h3>
+      <ul class="share-list" id="share-list"></ul>
+      <p class="form-message" id="share-message" role="status" aria-live="polite"></p>
+    </dialog>
   </body>
 </html>

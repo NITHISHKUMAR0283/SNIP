@@ -2,9 +2,10 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..auth.database import Role, User, get_db
-from ..auth.dependencies import require_admin
-from ..schemas.roles import RoleCreate, RoleResponse, RoleUpdate
+from src.core.permissions import check_role
+from src.db import Role, User, get_db
+from src.features.auth.security import get_curr_user
+from .schemas import RoleCreate, RoleResponse, RoleUpdate
 
 router = APIRouter(prefix="/roles", tags=["roles"])
 
@@ -13,8 +14,9 @@ router = APIRouter(prefix="/roles", tags=["roles"])
 def create_role(
     role_data: RoleCreate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(get_curr_user),
 ):
+    check_role(admin, db, "admin")
     if role_data.tenant_id != admin.tenant_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -55,12 +57,11 @@ def create_role(
 @router.get("", response_model=list[RoleResponse])
 def get_roles(
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(get_curr_user),
 ):
+    check_role(admin, db, "admin")
     return db.scalars(
-        select(Role)
-        .where(Role.tenant_id == admin.tenant_id)
-        .order_by(Role.role_id)
+        select(Role).where(Role.tenant_id == admin.tenant_id).order_by(Role.role_id)
     ).all()
 
 
@@ -69,8 +70,9 @@ def update_role(
     role_id: int,
     role_data: RoleUpdate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(get_curr_user),
 ):
+    check_role(admin, db, "admin")
     role = db.scalar(
         select(Role).where(
             Role.role_id == role_id,
@@ -117,8 +119,9 @@ def update_role(
 def delete_role(
     role_id: int,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(get_curr_user),
 ):
+    check_role(admin, db, "admin")
     role = db.scalar(
         select(Role).where(
             Role.role_id == role_id,

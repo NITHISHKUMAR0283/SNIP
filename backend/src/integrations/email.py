@@ -74,7 +74,9 @@ def _send_email(recipient: str, subject: str, body: str) -> None:
 
 
 def send_password_reset_link(recipient: str, token: str) -> None:
-    base_url = (_get_setting("FRONTEND_BASE_URL", "http://127.0.0.1:5500") or "").rstrip("/")
+    base_url = (
+        _get_setting("FRONTEND_BASE_URL", "http://127.0.0.1:5500") or ""
+    ).rstrip("/")
     if not base_url.startswith(("http://", "https://")):
         raise EmailDeliveryError("FRONTEND_BASE_URL must be an HTTP(S) URL")
 
@@ -97,7 +99,9 @@ def send_password_reset_code(recipient: str, code: str) -> None:
 
 
 def send_password_setup_link(recipient: str, token: str) -> None:
-    base_url = (_get_setting("FRONTEND_BASE_URL", "http://127.0.0.1:5500") or "").rstrip("/")
+    base_url = (
+        _get_setting("FRONTEND_BASE_URL", "http://127.0.0.1:5500") or ""
+    ).rstrip("/")
     if not base_url.startswith(("http://", "https://")):
         raise EmailDeliveryError("FRONTEND_BASE_URL must be an HTTP(S) URL")
 
@@ -109,4 +113,3 @@ def send_password_setup_link(recipient: str, token: str) -> None:
         f"Open this one-time link within 24 hours to choose your permanent password:\n{link}\n\n"
         "If you were not expecting this invitation, you can ignore this message.",
     )
-

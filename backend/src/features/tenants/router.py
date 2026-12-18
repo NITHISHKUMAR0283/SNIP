@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from ..schemas.tenants import TenantCreate, TenantResponse
-from ..auth.database import Tenant, get_db
+from src.db import Tenant, User, get_db
+from src.features.auth.security import get_curr_user
+from .schemas import TenantCreate, TenantResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 
@@ -34,13 +35,27 @@ def create_tenant(tenant: TenantCreate, db: Session = Depends(get_db)):
 
 
 @router.get("", response_model=list[TenantResponse])
-def get_all_tenants(db: Session = Depends(get_db)):
-    return db.scalars(select(Tenant).order_by(Tenant.tenant_id)).all()
+def get_all_tenants(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_curr_user),
+):
+    return db.scalars(
+        select(Tenant).where(Tenant.tenant_id == current_user.tenant_id)
+    ).all()
 
 
 @router.get("/{tenant_id}", response_model=TenantResponse)
-def get_tenant(tenant_id: int, db: Session = Depends(get_db)):
-    tenant = db.scalar(select(Tenant).where(Tenant.tenant_id == tenant_id))
+def get_tenant(
+    tenant_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_curr_user),
+):
+    tenant = db.scalar(
+        select(Tenant).where(
+            Tenant.tenant_id == tenant_id,
+            Tenant.tenant_id == current_user.tenant_id,
+        )
+    )
     if tenant is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

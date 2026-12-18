@@ -1,22 +1,22 @@
-from datetime import datetime , timedelta , timezone
+from datetime import datetime, timedelta, timezone
 from fastapi.security import OAuth2PasswordBearer
 import jwt
 from pwdlib import PasswordHash
-from fastapi import Depends,HTTPException , status
+from fastapi import Depends, HTTPException, status
 import os
 from pathlib import Path
 import secrets
 import string
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
-from src.auth.database import User, UserStatus, get_db
+from src.db import User, UserStatus, get_db
 from google_auth_oauthlib.flow import Flow
 
 JWT_SECRET_ENV = "JWT_SECRET"
 Algorithm = "HS256"
 Expiry = 5
 PASSWORD_CHANGE_EXPIRY = 10
-PASSWORD_SETUP_LINK_EXPIRY = timedelta(hours=24)
+PASSWORD_SETUP_LINK_EXPIRY = timedelta(hours=1)
 GOOGLE_SCOPES = [
     "openid",
     "https://www.googleapis.com/auth/userinfo.email",
@@ -26,10 +26,13 @@ GOOGLE_SCOPES = [
 
 password_hash = PasswordHash.recommended()
 oauth_schema = OAuth2PasswordBearer(tokenUrl="login")
+optional_oauth_schema = OAuth2PasswordBearer(tokenUrl="login", auto_error=False)
+
 
 def _get_jwt_secret() -> str:
     secret = os.environ.get(JWT_SECRET_ENV)
     if not secret:
+        
         env_file = Path(__file__).resolve().parents[2] / ".env"
         if env_file.is_file():
             for line in env_file.read_text(encoding="utf-8").splitlines():
@@ -44,11 +47,13 @@ def _get_jwt_secret() -> str:
     return secret
 
 
-def hash_pass(password:str):
+def hash_pass(password: str):
     return password_hash.hash(password)
 
-def verify_pass(hashed_pass:str, plain_pass:str):
-    return password_hash.verify(plain_pass,hashed_pass)
+
+def verify_pass(hashed_pass: str, plain_pass: str):
+    return password_hash.verify(plain_pass, hashed_pass)
+
 
 def create_google_flow(
     state: str | None = None,
@@ -81,6 +86,7 @@ def create_google_flow(
     flow.redirect_uri = redirect_uri
     return flow
 
+
 def generate_temporary_password() -> str:
     symbols = "!@#$%_-"
     password_chars = [
@@ -95,10 +101,10 @@ def generate_temporary_password() -> str:
     return "".join(password_chars)
 
 
-def create_access_token(data:dict):
+def create_access_token(data: dict):
     to_encode = data.copy()
-    expire = datetime.now(timezone.utc)+timedelta(minutes=Expiry)
-    to_encode.update({"exp":expire, "token_type": "access"})
+    expire = datetime.now(timezone.utc) + timedelta(minutes=Expiry)
+    to_encode.update({"exp": expire, "token_type": "access"})
     return jwt.encode(to_encode, _get_jwt_secret(), Algorithm)
 
 
@@ -148,14 +154,51 @@ def _get_token_user(payload: dict, db: Session) -> User:
 
 def get_curr_user(
     token: str = Depends(oauth_schema),
-    db: Session = Depends(get_db),) -> User:
+    db: Session = Depends(get_db),
+) -> User:
     payload = _decode_token(token)
-    if payload.get("purpose") is not None or payload.get("token_type", "access") != "access":
+    if (
+        payload.get("purpose") is not None
+        or payload.get("token_type", "access") != "access"
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    user = _get_token_user(payload, db)
+    if user.status != UserStatus.ACTIVE.value:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Account is not active",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(
+            text("SELECT set_config('snip.user_id', :user_id, false)"),
+            {"user_id": str(user.user_id)},
+        )
+    return user
+
+
+def get_optional_curr_user(
+    token: str | None = Depends(optional_oauth_schema),
+    db: Session = Depends(get_db),
+) -> User | None:
+    if token is None:
+        return None
+
+    payload = _decode_token(token)
+    if (
+        payload.get("purpose") is not None
+        or payload.get("token_type", "access") != "access"
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     user = _get_token_user(payload, db)
     if user.status != UserStatus.ACTIVE.value:
         raise HTTPException(

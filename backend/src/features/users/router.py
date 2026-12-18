@@ -7,15 +7,16 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..auth.database import PasswordSetupLink, Role, User, UserStatus, get_db
-from ..auth.dependencies import require_admin
-from ..auth.email import EmailDeliveryError, send_password_setup_link
-from ..auth.login import (
+from src.core.permissions import check_role
+from src.db import PasswordSetupLink, Role, User, UserStatus, get_db
+from src.features.auth.security import (
     PASSWORD_SETUP_LINK_EXPIRY,
     generate_temporary_password,
+    get_curr_user,
     hash_pass,
 )
-from ..schemas.users import UserCreate, UserCreateResponse, UserResponse, UserUpdate
+from src.features.users.schemas import UserCreate, UserCreateResponse, UserResponse, UserUpdate
+from src.integrations.email import EmailDeliveryError, send_password_setup_link
 
 router = APIRouter(prefix="/users", tags=["users"])
 logger = logging.getLogger(__name__)
@@ -25,8 +26,9 @@ logger = logging.getLogger(__name__)
 def create_user(
     user_data: UserCreate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(get_curr_user),
 ):
+    check_role(admin, db, "admin")
     if user_data.tenant_id != admin.tenant_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -104,7 +106,9 @@ def create_user(
     return {
         **UserResponse.model_validate(new_user).model_dump(),
         "temporary_password": (
-            temporary_password if user_data.delivery_method == "temporary_password" else None
+            temporary_password
+            if user_data.delivery_method == "temporary_password"
+            else None
         ),
         "setup_link_sent": setup_link_sent,
     }
@@ -117,8 +121,9 @@ def create_user(
 def resend_temporary_password(
     user_id: int,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(get_curr_user),
 ):
+    check_role(admin, db, "admin")
     user = _get_tenant_user(db, user_id, admin.tenant_id, lock=True)
     if user.role.role_name.casefold() == "admin":
         raise HTTPException(
@@ -150,8 +155,9 @@ def resend_temporary_password(
 def resend_setup_link(
     user_id: int,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(get_curr_user),
 ):
+    check_role(admin, db, "admin")
     user = _get_tenant_user(db, user_id, admin.tenant_id, lock=True)
     if user.role.role_name.casefold() == "admin":
         raise HTTPException(
@@ -201,18 +207,16 @@ def resend_setup_link(
 def revoke_invitation(
     user_id: int,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(get_curr_user),
 ):
+    check_role(admin, db, "admin")
     user = _get_tenant_user(db, user_id, admin.tenant_id)
     if user.role.role_name.casefold() == "admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="The tenant admin account cannot be revoked here",
         )
-    if (
-        user.status != UserStatus.INVITED.value
-        or not user.must_change_password
-    ):
+    if user.status != UserStatus.INVITED.value or not user.must_change_password:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Only pending invitations can be revoked",
@@ -227,12 +231,11 @@ def revoke_invitation(
 @router.get("", response_model=list[UserResponse])
 def get_users(
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(get_curr_user),
 ):
+    check_role(admin, db, "admin")
     return db.scalars(
-        select(User)
-        .where(User.tenant_id == admin.tenant_id)
-        .order_by(User.user_id)
+        select(User).where(User.tenant_id == admin.tenant_id).order_by(User.user_id)
     ).all()
 
 
@@ -264,19 +267,21 @@ def _consume_setup_links(db: Session, user_id: int, now: datetime) -> None:
         .where(
             PasswordSetupLink.user_id == user_id,
             PasswordSetupLink.consumed_at.is_(None),
+            PasswordSetupLink.replaced_at.is_(None),
         )
         .with_for_update()
     ).all()
     for link in links:
-        link.consumed_at = now
+        link.replaced_at = now
 
 
 @router.get("/{user_id}", response_model=UserResponse)
 def find_user(
     user_id: int,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(get_curr_user),
 ):
+    check_role(admin, db, "admin")
     return _get_tenant_user(db, user_id, admin.tenant_id)
 
 
@@ -285,8 +290,9 @@ def update_user(
     user_id: int,
     user_data: UserUpdate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(get_curr_user),
 ):
+    check_role(admin, db, "admin")
     user = _get_tenant_user(db, user_id, admin.tenant_id)
     if user.role.role_name.casefold() == "admin":
         raise HTTPException(
@@ -331,8 +337,9 @@ def update_user(
 def delete_user(
     user_id: int,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(get_curr_user),
 ):
+    check_role(admin, db, "admin")
     user = _get_tenant_user(db, user_id, admin.tenant_id)
     if user.role.role_name.casefold() == "admin":
         raise HTTPException(
@@ -350,8 +357,9 @@ def delete_user(
 def enable_user(
     user_id: int,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(get_curr_user),
 ):
+    check_role(admin, db, "admin")
     user = _get_tenant_user(db, user_id, admin.tenant_id)
     if user.role.role_name.casefold() == "admin":
         raise HTTPException(
