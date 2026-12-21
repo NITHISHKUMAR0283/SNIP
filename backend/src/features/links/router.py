@@ -1,11 +1,12 @@
 import csv
 import io
+import logging
 import os
 import re
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status , File , UploadFile 
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
 from qrcode import QRCode
 from qrcode.image.svg import SvgImage
@@ -52,6 +53,7 @@ from .schemas import (
 from src.features.workspaces.router import _get_membership, _get_workspace
 
 router = APIRouter(tags=["links"])
+logger = logging.getLogger(__name__)
 ALIAS_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,50}$")
 REDIRECT_LIMIT_PER_MINUTE = 300
 REDIRECT_WINDOW_SECONDS = 60
@@ -330,6 +332,7 @@ def create_link(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling POST /links")
     workspace = _get_workspace(db, data.workspace_id, current_user.tenant_id)
     membership = _get_membership(db, workspace.workspace_id, current_user.user_id)
     if membership.role == "viewer":
@@ -362,6 +365,7 @@ def list_workspace_links(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling GET /workspaces/{workspace_id}/links")
     _get_workspace(db, workspace_id, current_user.tenant_id)
     membership = _get_membership(db, workspace_id, current_user.user_id)
     links = db.scalars(
@@ -387,6 +391,7 @@ def list_shared_links(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling GET /links/shared-with-me")
     now = datetime.now(timezone.utc)
     viewer_membership = (
         select(WorkspaceMembership.membership_id)
@@ -435,6 +440,7 @@ def list_trashed_links(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling GET /workspaces/{workspace_id}/links/trash")
     _get_workspace(db, workspace_id, current_user.tenant_id)
     membership = _get_membership(db, workspace_id, current_user.user_id)
     if membership.role == "viewer":
@@ -466,6 +472,7 @@ def get_workspace_analytics(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling GET /workspaces/{workspace_id}/analytics")
     if days not in {7, 30, 90}:
         raise HTTPException(
             status_code=422,
@@ -534,6 +541,7 @@ def export_workspace_links(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling GET /workspaces/{workspace_id}/links/export.csv")
     _get_workspace(db, workspace_id, current_user.tenant_id)
     membership = _get_membership(db, workspace_id, current_user.user_id)
     if membership.role == "viewer":
@@ -577,6 +585,7 @@ def get_link(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling GET /links/{link_id}")
     link, membership, shared = _get_access(db, link_id, current_user)
     return _link_response(
         db,
@@ -595,23 +604,9 @@ def get_link_qr(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling GET /links/{link_id}/qr.svg")
     link, _, _ = _get_access(db, link_id, current_user)
     return _qr_svg_response(db, link)
-
-async def upload_image(file:UploadFile = File(...)):
-    file_data = await file.read()
-    unique_filename = f"{uuid.uuid4()}.{file.filename.split('.')[-1]}"
-    client, bucket_name = _get_storage()
-
-    client.put_object(
-        bucket_name=bucket_name,
-        object_name = unique_filename,
-        data = io.BytesIO(file_data),
-        length = len(file_data),
-        content_type = file.content_type
-
-    )
-    return {"filename":unique_filename}
 
 def _qr_svg_response(db: Session, link: Link) -> Response:
     object_name = f"qr-codes/{link.alias}--qr.svg"
@@ -666,25 +661,9 @@ def _qr_svg_response(db: Session, link: Link) -> Response:
         },
     )
 
-def get_saved_image_url(object_name: str, expires_hours: int = 1) -> str:
-    client, bucket_name = _get_storage()
-    try:
-        client.stat_object(bucket_name, object_name)
-
-        return client.presigned_get_object(
-            bucket_name=bucket_name,
-            object_name=object_name,
-            expires=timedelta(hours=expires_hours)
-        )
-    except S3Error as err:
-        if err.code == "NoSuchKey":
-            raise HTTPException(status_code=404, detail="Saved image not found")
-        raise HTTPException(status_code=500, detail=f"MinIO error: {str(err)}")
-
-
-
 @router.get("/r/{alias}/qr.svg", include_in_schema=False)
 def get_public_link_qr(alias: str, db: Session = Depends(get_db)):
+    logger.info("Handling GET /r/{alias}/qr.svg")
     _allow_public_link_lookup(db)
     link = db.scalar(
         select(Link).where(Link.alias == alias, Link.deleted_at.is_(None))
@@ -700,6 +679,7 @@ def list_shareable_viewers(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling GET /links/{link_id}/shareable-viewers")
     link = _ensure_manage_access(db, link_id, current_user)
     workspace = _get_workspace(db, link.workspace_id, current_user.tenant_id)
     already_shared = select(LinkShare.viewer_user_id).where(
@@ -794,6 +774,7 @@ def restore_link(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling POST /links/{link_id}/restore")
     link = _ensure_manage_access(db, link_id, current_user, allow_deleted=True)
     if link.deleted_at is None:
         raise HTTPException(status_code=409, detail="Link is not in trash")
@@ -816,6 +797,7 @@ def list_link_shares(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling GET /links/{link_id}/shares")
     link = _ensure_manage_access(db, link_id, current_user)
     rows = db.execute(
         select(LinkShare, User)
@@ -847,6 +829,7 @@ def share_link(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling POST /links/{link_id}/shares")
     link = _ensure_manage_access(db, link_id, current_user)
     workspace = _get_workspace(db, link.workspace_id, current_user.tenant_id)
     viewer = db.scalars(
@@ -954,6 +937,7 @@ def get_link_activity(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling GET /links/{link_id}/activity")
     link, membership, shared = _get_access(db, link_id, current_user)
     if shared or membership is None or not _can_manage(link, membership, current_user):
         raise HTTPException(status_code=403, detail="You cannot view link activity")
@@ -972,6 +956,7 @@ def redirect_short_link(
     db: Session = Depends(get_db),
     current_user: User | None = Depends(get_optional_curr_user),
 ):
+    logger.info("Handling GET /r/{alias}")
     _allow_public_link_lookup(db, include_deleted=True)
     link = db.scalar(select(Link).where(Link.alias == alias))
     if link is None:

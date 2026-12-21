@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from src.db import Tenant, User, get_db
 from src.features.auth.security import get_curr_user
@@ -6,10 +8,12 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select
 
 router = APIRouter(prefix="/tenants", tags=["tenants"])
+logger = logging.getLogger(__name__)
 
 
 @router.post("", response_model=TenantResponse, status_code=status.HTTP_201_CREATED)
 def create_tenant(tenant: TenantCreate, db: Session = Depends(get_db)):
+    logger.info("Handling POST /tenants")
     existing = db.scalar(
         select(Tenant).where(
             (Tenant.tenant_name == tenant.tenant_name)
@@ -39,6 +43,7 @@ def get_all_tenants(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling GET /tenants")
     return db.scalars(
         select(Tenant).where(Tenant.tenant_id == current_user.tenant_id)
     ).all()
@@ -50,6 +55,7 @@ def get_tenant(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling GET /tenants/{tenant_id}")
     tenant = db.scalar(
         select(Tenant).where(
             Tenant.tenant_id == tenant_id,

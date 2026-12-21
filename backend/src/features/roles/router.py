@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -8,6 +10,7 @@ from src.features.auth.security import get_curr_user
 from .schemas import RoleCreate, RoleResponse, RoleUpdate
 
 router = APIRouter(prefix="/roles", tags=["roles"])
+logger = logging.getLogger(__name__)
 
 
 @router.post("", response_model=RoleResponse, status_code=status.HTTP_201_CREATED)
@@ -16,6 +19,7 @@ def create_role(
     db: Session = Depends(get_db),
     admin: User = Depends(get_curr_user),
 ):
+    logger.info("Handling POST /roles")
     check_role(admin, db, "admin")
     if role_data.tenant_id != admin.tenant_id:
         raise HTTPException(
@@ -59,6 +63,7 @@ def get_roles(
     db: Session = Depends(get_db),
     admin: User = Depends(get_curr_user),
 ):
+    logger.info("Handling GET /roles")
     check_role(admin, db, "admin")
     return db.scalars(
         select(Role).where(Role.tenant_id == admin.tenant_id).order_by(Role.role_id)

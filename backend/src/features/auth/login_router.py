@@ -72,6 +72,7 @@ def login(
     form_data: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db),
 ):
+    logger.info("Handling POST /login")
     user = db.scalar(select(User).where(User.email == form_data.username))
     if (
         user is None
@@ -109,6 +110,7 @@ def login(
 
 @router.get("/google")
 def start_google_login(request: Request):
+    logger.info("Handling GET /login/google")
     flow = create_google_flow()
     authorization_url, state = flow.authorization_url(prompt="select_account")
     request.session["google_oauth_state"] = state
@@ -124,6 +126,7 @@ def google_callback(
     state: str | None = None,
     error: str | None = None,
 ):
+    logger.info("Handling GET /login/google/callback")
     expected_state = request.session.pop("google_oauth_state", None)
     expected_code_verifier = request.session.pop(
         "google_oauth_code_verifier",
@@ -206,6 +209,7 @@ def exchange_google_session(
     request: Request,
     db: Session = Depends(get_db),
 ):
+    logger.info("Handling GET /login/google/session")
     user_id = request.session.pop("google_login_user_id", None)
     if not isinstance(user_id, int):
         raise HTTPException(
@@ -238,6 +242,7 @@ def change_password(
     user: User = Depends(get_password_change_user),
     db: Session = Depends(get_db),
 ):
+    logger.info("Handling POST /login/change-password")
     if verify_pass(user.hashed_pass, password_data.new_password):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -259,6 +264,7 @@ def request_password_reset(
     reset_request: PasswordResetRequest,
     db: Session = Depends(get_db),
 ):
+    logger.info("Handling POST /login/password-reset/request")
     is_otp = reset_request.delivery_method == "otp"
     delivery_description = "reset code" if is_otp else "reset link"
     generic_response: dict[str, str | int] = {
@@ -355,6 +361,7 @@ def confirm_password_reset(
     reset_data: PasswordResetConfirm,
     db: Session = Depends(get_db),
 ):
+    logger.info("Handling POST /login/password-reset/confirm")
     token_hash = hashlib.sha256(reset_data.token.encode("utf-8")).hexdigest()
     challenge = db.scalar(
         select(PasswordResetLink).where(
@@ -437,6 +444,7 @@ def confirm_password_reset_otp(
     reset_data: PasswordResetOtpConfirm,
     db: Session = Depends(get_db),
 ):
+    logger.info("Handling POST /login/password-reset/confirm-otp")
     email = reset_data.email.strip().casefold()
     user = db.scalar(
         select(User).where(func.lower(User.email) == email).with_for_update()
@@ -516,6 +524,7 @@ def confirm_password_setup(
     setup_data: PasswordSetupConfirm,
     db: Session = Depends(get_db),
 ):
+    logger.info("Handling POST /login/setup-password/confirm")
     token_hash = hashlib.sha256(setup_data.token.encode("utf-8")).hexdigest()
     setup_link = db.scalar(
         select(PasswordSetupLink).where(

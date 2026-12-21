@@ -15,7 +15,7 @@ from src.features.auth.security import (
     get_curr_user,
     hash_pass,
 )
-from src.features.users.schemas import UserCreate, UserCreateResponse, UserResponse, UserUpdate
+from src.features.users.schemas import UserCreate, UserCreateResponse, UserResponse
 from src.integrations.email import EmailDeliveryError, send_password_setup_link
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -28,6 +28,7 @@ def create_user(
     db: Session = Depends(get_db),
     admin: User = Depends(get_curr_user),
 ):
+    logger.info("Handling POST /users")
     check_role(admin, db, "admin")
     if user_data.tenant_id != admin.tenant_id:
         raise HTTPException(
@@ -123,6 +124,7 @@ def resend_temporary_password(
     db: Session = Depends(get_db),
     admin: User = Depends(get_curr_user),
 ):
+    logger.info("Handling POST /users/{user_id}/resend-temporary-password")
     check_role(admin, db, "admin")
     user = _get_tenant_user(db, user_id, admin.tenant_id, lock=True)
     if user.role.role_name.casefold() == "admin":
@@ -157,6 +159,7 @@ def resend_setup_link(
     db: Session = Depends(get_db),
     admin: User = Depends(get_curr_user),
 ):
+    logger.info("Handling POST /users/{user_id}/resend-setup-link")
     check_role(admin, db, "admin")
     user = _get_tenant_user(db, user_id, admin.tenant_id, lock=True)
     if user.role.role_name.casefold() == "admin":
@@ -209,6 +212,7 @@ def revoke_invitation(
     db: Session = Depends(get_db),
     admin: User = Depends(get_curr_user),
 ):
+    logger.info("Handling POST /users/{user_id}/revoke-invitation")
     check_role(admin, db, "admin")
     user = _get_tenant_user(db, user_id, admin.tenant_id)
     if user.role.role_name.casefold() == "admin":
@@ -233,6 +237,7 @@ def get_users(
     db: Session = Depends(get_db),
     admin: User = Depends(get_curr_user),
 ):
+    logger.info("Handling GET /users")
     check_role(admin, db, "admin")
     return db.scalars(
         select(User).where(User.tenant_id == admin.tenant_id).order_by(User.user_id)
@@ -275,64 +280,6 @@ def _consume_setup_links(db: Session, user_id: int, now: datetime) -> None:
         link.replaced_at = now
 
 
-@router.get("/{user_id}", response_model=UserResponse)
-def find_user(
-    user_id: int,
-    db: Session = Depends(get_db),
-    admin: User = Depends(get_curr_user),
-):
-    check_role(admin, db, "admin")
-    return _get_tenant_user(db, user_id, admin.tenant_id)
-
-
-@router.put("/{user_id}", response_model=UserResponse)
-def update_user(
-    user_id: int,
-    user_data: UserUpdate,
-    db: Session = Depends(get_db),
-    admin: User = Depends(get_curr_user),
-):
-    check_role(admin, db, "admin")
-    user = _get_tenant_user(db, user_id, admin.tenant_id)
-    if user.role.role_name.casefold() == "admin":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="The tenant admin account cannot be changed here",
-        )
-
-    role = db.scalar(
-        select(Role).where(
-            Role.role_id == user_data.role_id,
-            Role.tenant_id == admin.tenant_id,
-        )
-    )
-    if role is None or role.role_name.casefold() == "admin":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Choose a non-admin role from your tenant",
-        )
-
-    user_email = user_data.email.strip()
-    existing_user = db.scalar(
-        select(User).where(
-            User.email == user_email,
-            User.user_id != user_id,
-        )
-    )
-    if existing_user is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Email is already in use",
-        )
-
-    user.user_name = user_data.user_name.strip()
-    user.email = user_email
-    user.role_id = role.role_id
-    db.commit()
-    db.refresh(user)
-    return user
-
-
 @router.delete("/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_user(
     user_id: int,
@@ -359,6 +306,7 @@ def enable_user(
     db: Session = Depends(get_db),
     admin: User = Depends(get_curr_user),
 ):
+    logger.info("Handling POST /users/{user_id}/enable")
     check_role(admin, db, "admin")
     user = _get_tenant_user(db, user_id, admin.tenant_id)
     if user.role.role_name.casefold() == "admin":

@@ -11,12 +11,6 @@ class UserCreate(BaseModel):
     delivery_method: Literal["temporary_password", "setup_link"] = "temporary_password"
 
 
-class UserUpdate(BaseModel):
-    user_name: str = Field(min_length=1, max_length=50)
-    email: str = Field(min_length=3, max_length=150)
-    role_id: int
-
-
 class UserResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

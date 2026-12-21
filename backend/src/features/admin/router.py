@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -15,6 +17,7 @@ from src.features.auth.security import hash_pass
 from .schemas import AdminCreate, AdminResponse
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+logger = logging.getLogger(__name__)
 
 
 def _create_admin(admin_data: AdminCreate, db: Session) -> User:
@@ -127,4 +130,5 @@ def _create_admin(admin_data: AdminCreate, db: Session) -> User:
 
 @router.post("", response_model=AdminResponse, status_code=status.HTTP_201_CREATED)
 def create_admin(admin_data: AdminCreate, db: Session = Depends(get_db)):
+    logger.info("Handling POST /admin")
     return _create_admin(admin_data, db)

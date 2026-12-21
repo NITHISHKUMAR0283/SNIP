@@ -46,12 +46,3 @@ class WorkspaceMemberResponse(BaseModel):
     company_role: str
     workspace_role: WorkspaceRole
     status: str
-
-
-class WorkspaceContextResponse(BaseModel):
-    user_id: int
-    user_name: str
-    email: str
-    tenant_id: int
-    company_role: str
-    workspaces: list[WorkspaceResponse]

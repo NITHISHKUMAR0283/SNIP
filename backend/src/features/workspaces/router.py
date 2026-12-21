@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -23,12 +25,14 @@ from .schemas import (
 )
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
+logger = logging.getLogger(__name__)
 
 
 @router.get("/roles", response_model=list[WorkspaceRole])
 def list_workspace_roles(
     _current_user: User = Depends(get_curr_user),
 ) -> list[WorkspaceRole]:
+    logger.info("Handling GET /workspaces/roles")
     return list(WORKSPACE_ROLES)
 
 
@@ -99,6 +103,7 @@ def get_workspace_context(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling GET /workspaces/context")
     memberships = db.execute(
         select(Workspace, WorkspaceMembership.role)
         .join(
@@ -126,6 +131,7 @@ def list_workspaces(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling GET /workspaces")
     memberships = db.execute(
         select(Workspace, WorkspaceMembership.role)
         .join(
@@ -146,6 +152,7 @@ def list_selectable_users(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling GET /workspaces/selectable-users")
     users = db.execute(
         select(User.user_id, User.user_name, User.email)
         .where(
@@ -168,6 +175,7 @@ def create_workspace(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling POST /workspaces")
     name = data.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Workspace name cannot be empty")
@@ -240,6 +248,7 @@ def update_workspace(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling GET /workspaces/{workspace_id}/available-users")
     check_role(
         current_user,
         db,
@@ -274,6 +283,7 @@ def list_available_workspace_users(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling GET /workspaces/{workspace_id}/members")
     check_role(
         current_user,
         db,
@@ -307,6 +317,7 @@ def list_workspace_members(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling GET /workspaces/{workspace_id}/members")
     check_role(
         current_user,
         db,
@@ -339,6 +350,7 @@ def add_workspace_member(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
 ):
+    logger.info("Handling POST /workspaces/{workspace_id}/members")
     check_role(
         current_user,
         db,

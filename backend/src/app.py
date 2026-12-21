@@ -1,13 +1,19 @@
 import asyncio
 import logging
 import os
+import time
+from collections.abc import Iterator
 from pathlib import Path
-
+from fastapi_voyager import create_voyager
+from fastapi_voyager.introspectors import RouteInfo
+from fastapi_voyager.introspectors.fastapi import FastAPIIntrospector
+from fastapi.routing import APIRoute
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
@@ -18,9 +24,11 @@ from src.features.admin.router import router as admin_router
 from src.features.auth.router import router as auth_router
 from src.features.links.router import router as links_router
 from src.features.roles.router import router as roles_router
+from src.features.tasks.router import router as tasks_router
 from src.features.tenants.router import router as tenants_router
 from src.features.users.router import router as users_router
 from src.features.workspaces.router import router as workspaces_router
+from src.integrations.task_queue import task_queue
 from src.jobs.link_cleanup import purge_expired_links
 
 session_secret = os.environ.get("SESSION_SECRET")
@@ -32,6 +40,10 @@ if session_https_only not in {"true", "false"}:
     raise RuntimeError("SESSION_HTTPS_ONLY must be true or false")
 
 Base.metadata.create_all(bind=engine)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
 logger = logging.getLogger(__name__)
 LINK_CLEANUP_INTERVAL_SECONDS = 60 * 60
 link_cleanup_task: asyncio.Task | None = None
@@ -57,6 +69,81 @@ async def _run_link_cleanup_job() -> None:
 
 
 app = FastAPI()
+
+
+class RequestLoggingMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(
+        self, scope: Scope, receive: Receive, send: Send
+    ) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        started_at = time.perf_counter()
+        status_code = 500
+
+        async def send_with_status(message: Message) -> None:
+            nonlocal status_code
+            if message["type"] == "http.response.start":
+                status_code = message["status"]
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_with_status)
+        except Exception:
+            route = scope.get("route")
+            route_path = getattr(route, "path", "<unmatched>")
+            logger.exception(
+                "API request failed method=%s route=%s status_code=%s duration_ms=%.2f",
+                scope["method"],
+                route_path,
+                status_code,
+                (time.perf_counter() - started_at) * 1000,
+            )
+            raise
+
+        route = scope.get("route")
+        route_path = getattr(route, "path", "<unmatched>")
+        logger.log(
+            logging.WARNING if status_code >= 400 else logging.INFO,
+            "API request completed method=%s route=%s status_code=%s duration_ms=%.2f",
+            scope["method"],
+            route_path,
+            status_code,
+            (time.perf_counter() - started_at) * 1000,
+        )
+
+
+class LazyRouterFastAPIIntrospector(FastAPIIntrospector):
+    def get_routes(self) -> Iterator[RouteInfo]:
+        def walk(routes):
+            for route in routes:
+                if isinstance(route, APIRoute):
+                    yield route
+                original_router = getattr(route, "original_router", None)
+                if original_router is not None:
+                    yield from walk(original_router.routes)
+
+        for route in walk(app.routes):
+            yield RouteInfo(
+                id=self._get_route_id(route),
+                name=route.endpoint.__name__,
+                module=route.endpoint.__module__,
+                operation_id=route.operation_id,
+                tags=getattr(route, "tags", None) or [],
+                endpoint=route.endpoint,
+                response_model=route.response_model,
+                extra={
+                    "unique_id": route.unique_id,
+                    "methods": route.methods,
+                    "path": route.path,
+                },
+            )
+
+
 minio_client = Minio(
     "127.0.0.1:9000",
     access_key="admin",
@@ -82,6 +169,7 @@ app.add_middleware(
     same_site="lax",
     https_only=session_https_only == "true",
 )
+app.add_middleware(RequestLoggingMiddleware)
 app.include_router(tenants_router)
 app.include_router(auth_router)
 app.include_router(roles_router)
@@ -89,6 +177,7 @@ app.include_router(users_router)
 app.include_router(admin_router)
 app.include_router(workspaces_router)
 app.include_router(links_router)
+app.include_router(tasks_router)
 
 
 @app.on_event("startup")
@@ -99,15 +188,26 @@ async def start_link_cleanup_job() -> None:
 
 @app.on_event("shutdown")
 async def stop_link_cleanup_job() -> None:
-    if link_cleanup_task is None:
-        return
-    link_cleanup_task.cancel()
     try:
-        await link_cleanup_task
-    except asyncio.CancelledError:
-        pass
+        if link_cleanup_task is not None:
+            link_cleanup_task.cancel()
+            try:
+                await link_cleanup_task
+            except asyncio.CancelledError:
+                pass
+    finally:
+        await task_queue.close()
 
 
 @app.get("/")
 def home():
+    logger.info("Handling GET /")
     return "Api is running successfully"
+
+app.mount(
+    "/voyager",
+    create_voyager(
+        LazyRouterFastAPIIntrospector(app),
+        initial_page_policy="full",
+    ),
+)

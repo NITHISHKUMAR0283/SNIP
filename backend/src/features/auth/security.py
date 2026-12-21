@@ -1,20 +1,22 @@
 from datetime import datetime, timedelta, timezone
-from fastapi.security import OAuth2PasswordBearer
-import jwt
-from pwdlib import PasswordHash
-from fastapi import Depends, HTTPException, status
 import os
 from pathlib import Path
 import secrets
 import string
+
+import jwt
+from fastapi import Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordBearer
+from google_auth_oauthlib.flow import Flow
+from pwdlib import PasswordHash
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
+
 from src.db import User, UserStatus, get_db
-from google_auth_oauthlib.flow import Flow
 
 JWT_SECRET_ENV = "JWT_SECRET"
-Algorithm = "HS256"
-Expiry = 5
+JWT_ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRY_MINUTES = 5
 PASSWORD_CHANGE_EXPIRY = 10
 PASSWORD_SETUP_LINK_EXPIRY = timedelta(hours=1)
 GOOGLE_SCOPES = [
@@ -32,7 +34,6 @@ optional_oauth_schema = OAuth2PasswordBearer(tokenUrl="login", auto_error=False)
 def _get_jwt_secret() -> str:
     secret = os.environ.get(JWT_SECRET_ENV)
     if not secret:
-        
         env_file = Path(__file__).resolve().parents[2] / ".env"
         if env_file.is_file():
             for line in env_file.read_text(encoding="utf-8").splitlines():
@@ -103,9 +104,11 @@ def generate_temporary_password() -> str:
 
 def create_access_token(data: dict):
     to_encode = data.copy()
-    expire = datetime.now(timezone.utc) + timedelta(minutes=Expiry)
+    expire = datetime.now(timezone.utc) + timedelta(
+        minutes=ACCESS_TOKEN_EXPIRY_MINUTES
+    )
     to_encode.update({"exp": expire, "token_type": "access"})
-    return jwt.encode(to_encode, _get_jwt_secret(), Algorithm)
+    return jwt.encode(to_encode, _get_jwt_secret(), JWT_ALGORITHM)
 
 
 def create_password_change_token(user_id: int) -> str:
@@ -114,7 +117,7 @@ def create_password_change_token(user_id: int) -> str:
         "purpose": "password_change",
         "exp": datetime.now(timezone.utc) + timedelta(minutes=PASSWORD_CHANGE_EXPIRY),
     }
-    return jwt.encode(payload, _get_jwt_secret(), Algorithm)
+    return jwt.encode(payload, _get_jwt_secret(), JWT_ALGORITHM)
 
 
 def _decode_token(token: str) -> dict:
@@ -124,7 +127,7 @@ def _decode_token(token: str) -> dict:
         headers={"WWW-Authenticate": "Bearer"},
     )
     try:
-        return jwt.decode(token, _get_jwt_secret(), algorithms=[Algorithm])
+        return jwt.decode(token, _get_jwt_secret(), algorithms=[JWT_ALGORITHM])
     except jwt.PyJWTError:
         raise credentials_exception
 
