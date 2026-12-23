@@ -1,7 +1,6 @@
 import asyncio
 import json
 import logging
-from pathlib import Path
 
 from aio_pika.abc import AbstractIncomingMessage
 
@@ -55,9 +54,6 @@ async def run_worker(queue: TaskQueue) -> None:
 
 
 async def main() -> None:
-    from dotenv import load_dotenv
-
-    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",

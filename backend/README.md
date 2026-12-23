@@ -1,0 +1,159 @@
+# Backend workers
+
+The API publishes click events to `clicks.write` and report jobs to
+`reports.build`. Click events use a unique event ID so a redelivery or replay
+cannot create duplicate click or visit rows. Report jobs are retried three
+times; the third failure marks the report `failed` and dead-letters the message
+to `reports.build.dlq`.
+
+## Database migration
+
+Backend Python entry points load settings from `backend/.env` automatically
+through [`src/__init__.py`](src/__init__.py). From this directory, create the
+local env file from the safe template if you do not already have one, then edit
+it with your local service URLs and secrets:
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+notepad .env
+```
+
+The existing `.env` is not overwritten. Keep real credentials there; `.env` is
+git-ignored. Shell environment variables, if set, take precedence over values
+in the file. The template is [`.env.example`](.env.example).
+
+Apply the schema changes before starting the API or workers:
+
+```powershell
+python -m alembic upgrade head
+```
+
+For processes running directly on Windows, local services can use `localhost`.
+If workers run in Docker while PostgreSQL is on the Windows host, set the
+database host to `host.docker.internal` in `.env` for that Compose run.
+
+## Start the API and workers on Windows
+
+Start PostgreSQL, Redis, and RabbitMQ first. The launcher starts MinIO and
+Mailpit from the configured Windows directories. Configure
+`MINIO_ROOT_USER` and `MINIO_ROOT_PASSWORD` in `.env` to match the MinIO
+credentials. Then, from `backend`, run:
+
+```powershell
+.\start-backend.ps1
+```
+
+This opens separate PowerShell windows for MinIO, Mailpit, FastAPI, the click,
+report, email, and link-expiry workers, and the static frontend server. The
+frontend is at `http://127.0.0.1:5500`. Backend processes load settings from
+`.env`. Press Ctrl+C in a process window to stop that process. The MinIO
+console is at `http://127.0.0.1:9001` and Mailpit at
+`http://127.0.0.1:8025`. The script does not start PostgreSQL, Redis, or
+RabbitMQ.
+
+## Start the workers
+
+```powershell
+docker compose up --build -d
+```
+
+This Compose setup starts its own RabbitMQ container. Compose workers use the
+internal hostname `rabbitmq`; the API can run on Windows and uses
+`RABBITMQ_URL` from `.env`.
+
+The buffering commands below are only for that Compose setup: they stop the
+click-writer container, inspect the broker container's queue, then restart the
+writer. They do not stop RabbitMQ:
+
+```powershell
+docker compose stop click-writer
+docker compose exec rabbitmq rabbitmqctl list_queues name messages
+docker compose start click-writer
+```
+
+If RabbitMQ is installed and running directly on Windows, run the click worker
+on the host instead. Put the broker URL and test database URL in `.env`, then
+start the worker from the `backend` directory:
+
+```powershell
+python -m src.jobs.click_worker
+```
+
+To check buffering in this setup, leave RabbitMQ running and stop the worker
+with Ctrl+C. Send redirects to a test link with sufficient rate-limit capacity
+while it is stopped, then run this from RabbitMQ's `sbin` directory (or use the
+full path to `rabbitmqctl.bat`):
+
+```powershell
+.\rabbitmqctl.bat list_queues name messages
+```
+
+The `clicks.write` message count should increase. Start the same Python worker
+command again to consume the queued events. Do not use the Docker-only
+`docker compose exec rabbitmq` command here; it addresses only a RabbitMQ
+container started by Compose. If the worker is in Docker but RabbitMQ is on
+Windows, its `RABBITMQ_URL` must use `host.docker.internal` instead of
+`localhost`.
+
+## Implementation map (AC14–AC24)
+
+The features below are implemented in the backend. Use the linked file and
+function as the suggested starting point when tracing each behavior.
+
+| Criteria | What is implemented | Where to read |
+|---|---|---|
+| AC14–AC16 | Redirect click events are queued durably and written idempotently, so a replay does not add duplicate click or visit records. | [`redirect_short_link()` and `_record_activity()`](src/features/links/router.py); [`_insert_click_once()` and `process_click_message()`](src/jobs/click_worker.py); queue name in [`click_queue.py`](src/integrations/click_queue.py) |
+| AC17–AC18 | Workspace reports are queued, generated as CSV, downloadable for seven days, and retried before a failed job reaches the DLQ. | [`create_report()`, `get_report()`, `download_report()`](src/features/reports/router.py); [`build_report_csv()` and `process_report_message()`](src/jobs/report_worker.py) |
+| AC19 | Sharing a link creates a deduplicated notification, audit event, and email job. Users can list and mark their own notifications as read. | [`share_link()`](src/features/links/router.py); [`record_share_event()`](src/features/links/events.py); [`list_notifications()` and `mark_notification_read()`](src/features/notifications/router.py) |
+| AC20 | Email delivery is asynchronous, records attempts, retries failures with delays, and sends exhausted jobs to the DLQ. Admins can inspect a job and retry it manually. | [`create_email_job()` and `publish_email_job()`](src/integrations/email_queue.py); [`process_email_message()` and `_record_email_failure()`](src/jobs/email_worker.py); [`get_email_job()` and `retry_email_job()`](src/features/email_jobs/router.py) |
+| AC21 | Password-reset OTP emails receive higher queue priority than regular emails. Queue priority is passed to RabbitMQ when messages are published. | [`request_password_reset()`](src/features/auth/login_router.py); [`TaskQueue.publish_payload()`](src/integrations/task_queue.py); queue/job setup in [`email_queue.py`](src/integrations/email_queue.py) |
+| AC22 | Moving a link to trash schedules delayed deletion. Restoring it invalidates the old expiry event; a periodic cleanup remains as a fallback. | [`move_link_to_trash()` and `restore_link()`](src/features/links/router.py); [`LINK_RETENTION_PERIOD` and `purge_expired_links()`](src/jobs/link_cleanup.py); [`process_link_expiry_message()` and `_purge_link()`](src/jobs/link_expiry_worker.py) |
+| AC23 | `POST /links` accepts an `Idempotency-Key`: matching retries return the existing link, while reuse with a different payload returns a conflict. | [`create_link()`](src/features/links/router.py); link fields and uniqueness constraint in [`database.py`](src/db/database.py) |
+| AC24 | The bounded local load test reports redirect p95 and sampled click-queue depth. The lab-report command combines those measurements with backend test outcomes. | [`run_level()` and `click_queue_depth()`](ac13_load_test.py); [`main()` and `_render_report()`](ac24_lab_report.py); [current lab report](AC24-module-4-lab-report.md) |
+
+### Supporting files
+
+- Database models: [`database.py`](src/db/database.py)
+- Schema migrations: [`2a7f6c1d9e40_reliable_clicks_and_reports.py`](migrations/versions/2a7f6c1d9e40_reliable_clicks_and_reports.py) and [`35c1a8e7d902_email_notifications_idempotency.py`](migrations/versions/35c1a8e7d902_email_notifications_idempotency.py)
+- Local worker and Mailpit services: [`compose.yaml`](compose.yaml)
+- Focused tests: [`test_click_worker.py`](tests/test_click_worker.py), [`test_reports.py`](tests/test_reports.py), [`test_report_worker.py`](tests/test_report_worker.py), [`test_email_delivery.py`](tests/test_email_delivery.py), [`test_link_expiry.py`](tests/test_link_expiry.py), and [`test_link_idempotency.py`](tests/test_link_idempotency.py)
+
+The share flow writes one notification, one audit event, and one deduplicated
+email job in the same database transaction. Notifications are available at
+`GET /notifications`; admins can inspect email delivery at
+`GET /email-jobs/{job_id}` and retry a failed job with
+`POST /email-jobs/{job_id}/retry`. Email bodies are encrypted at rest using a
+key derived from `JWT_SECRET` unless `EMAIL_ENCRYPTION_KEY` is configured.
+For deployments, configure the same stable `EMAIL_ENCRYPTION_KEY` for the API
+and email worker; do not rotate it while encrypted jobs are pending.
+The email worker uses the durable priority queue `email.send`, schedules
+retries after 10 seconds, 1 minute, and 10 minutes, then marks the job failed
+and routes its message to `email.dlq`. Mailpit is available at
+`http://localhost:8025`.
+
+Trash expiration is scheduled through a durable TTL queue and checks that the
+link is still trashed with the same deletion timestamp before purging it. For
+short-TTL tests, set `LINK_RETENTION_SECONDS` to the same small value for the
+host API and Compose workers before starting them. Restoring a link invalidates
+its old delayed event.
+
+For the API acceptance checks, confirm `POST /reports` returns `202`, poll
+`GET /reports/{report_id}` until its status is `ready`, and download
+`GET /reports/{report_id}/download`. Downloads return `410` at or after the
+report's seven-day expiry.
+
+## AC24 lab report
+
+Run the local load and failure-drill reporter against a disposable test
+database, Redis, RabbitMQ, and API:
+
+```powershell
+python ac24_lab_report.py --url http://127.0.0.1:8000/r/test-alias --duration 10 --record-clicks --output AC24-module-4-lab-report.md
+```
+
+It records redirect p95 and sampled click-queue depth for each load level, then
+executes the backend failure-drill tests and records their outcomes. Without
+the local services running, the live measurements are intentionally reported
+as unavailable rather than fabricated. Use `--skip-load` to produce a
+unit-drill-only report while live services are unavailable; it explicitly marks
+the measurements as pending.

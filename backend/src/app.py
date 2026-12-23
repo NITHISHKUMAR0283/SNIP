@@ -3,32 +3,34 @@ import logging
 import os
 import time
 from collections.abc import Iterator
-from pathlib import Path
 from fastapi_voyager import create_voyager
 from fastapi_voyager.introspectors import RouteInfo
 from fastapi_voyager.introspectors.fastapi import FastAPIIntrospector
 from fastapi.routing import APIRoute
-from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-load_dotenv(Path(__file__).resolve().parents[1] / ".env")
-
 from minio import Minio
 from minio.error import S3Error
 from src.db import Base, SessionLocal, engine
 from src.features.admin.router import router as admin_router
 from src.features.auth.router import router as auth_router
+from src.features.email_jobs.router import router as email_jobs_router
 from src.features.links.router import router as links_router
+from src.features.notifications.router import router as notifications_router
+from src.features.reports.router import report_queue, router as reports_router
 from src.features.roles.router import router as roles_router
 from src.features.tasks.router import router as tasks_router
 from src.features.tenants.router import router as tenants_router
 from src.features.users.router import router as users_router
 from src.features.workspaces.router import router as workspaces_router
 from src.integrations.task_queue import task_queue
+from src.integrations.click_queue import click_queue
+from src.integrations.email_queue import close_email_queues
+from src.integrations.link_expiry_queue import link_expiry_delay_queue
 from src.jobs.link_cleanup import purge_expired_links
 
 session_secret = os.environ.get("SESSION_SECRET")
@@ -144,11 +146,19 @@ class LazyRouterFastAPIIntrospector(FastAPIIntrospector):
             )
 
 
+minio_endpoint = os.environ.get("MINIO_ENDPOINT", "127.0.0.1:9000")
+minio_root_user = os.environ.get("MINIO_ROOT_USER")
+minio_root_password = os.environ.get("MINIO_ROOT_PASSWORD")
+if not minio_root_user or not minio_root_password:
+    raise RuntimeError(
+        "MINIO_ROOT_USER and MINIO_ROOT_PASSWORD must be configured in backend/.env"
+    )
+
 minio_client = Minio(
-    "127.0.0.1:9000",
-    access_key="admin",
-    secret_key="password123",
-    secure=False
+    minio_endpoint,
+    access_key=minio_root_user,
+    secret_key=minio_root_password,
+    secure=False,
 )
 BUCKET_NAME = "images"
 if not minio_client.bucket_exists(BUCKET_NAME):
@@ -177,6 +187,9 @@ app.include_router(users_router)
 app.include_router(admin_router)
 app.include_router(workspaces_router)
 app.include_router(links_router)
+app.include_router(reports_router)
+app.include_router(notifications_router)
+app.include_router(email_jobs_router)
 app.include_router(tasks_router)
 
 
@@ -196,7 +209,13 @@ async def stop_link_cleanup_job() -> None:
             except asyncio.CancelledError:
                 pass
     finally:
-        await task_queue.close()
+        await asyncio.gather(
+            task_queue.close(),
+            click_queue.close(),
+            report_queue.close(),
+            link_expiry_delay_queue.close(),
+            close_email_queues(),
+        )
 
 
 @app.get("/")

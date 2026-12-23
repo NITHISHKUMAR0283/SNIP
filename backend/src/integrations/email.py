@@ -1,9 +1,13 @@
+import base64
+import hashlib
 import os
 import smtplib
 import ssl
 from email.message import EmailMessage
 from pathlib import Path
 from urllib.parse import urlencode
+
+from cryptography.fernet import Fernet, InvalidToken
 
 
 class EmailDeliveryError(Exception):
@@ -26,6 +30,38 @@ def _get_setting(name: str, default: str | None = None) -> str | None:
                 return value.strip().strip("\"'")
 
     return default
+
+
+def _email_cipher() -> Fernet:
+    encryption_key = _get_setting("EMAIL_ENCRYPTION_KEY")
+    if encryption_key:
+        try:
+            return Fernet(encryption_key.encode("ascii"))
+        except (ValueError, UnicodeEncodeError) as exc:
+            raise EmailDeliveryError(
+                "EMAIL_ENCRYPTION_KEY must be a valid Fernet key"
+            ) from exc
+
+    secret = _get_setting("JWT_SECRET")
+    if not secret:
+        raise EmailDeliveryError(
+            "EMAIL_ENCRYPTION_KEY or JWT_SECRET must be configured"
+        )
+    derived_key = hashlib.sha256(
+        b"snip-email-job-v1\0" + secret.encode("utf-8")
+    ).digest()
+    return Fernet(base64.urlsafe_b64encode(derived_key))
+
+
+def encrypt_email_body(body: str) -> str:
+    return _email_cipher().encrypt(body.encode("utf-8")).decode("ascii")
+
+
+def decrypt_email_body(encrypted_body: str) -> str:
+    try:
+        return _email_cipher().decrypt(encrypted_body.encode("ascii")).decode("utf-8")
+    except (InvalidToken, UnicodeDecodeError, UnicodeEncodeError) as exc:
+        raise EmailDeliveryError("Could not decrypt queued email body") from exc
 
 
 def _send_email(recipient: str, subject: str, body: str) -> None:
@@ -74,6 +110,11 @@ def _send_email(recipient: str, subject: str, body: str) -> None:
 
 
 def send_password_reset_link(recipient: str, token: str) -> None:
+    subject, body = password_reset_link_content(token)
+    _send_email(recipient, subject, body)
+
+
+def password_reset_link_content(token: str) -> tuple[str, str]:
     base_url = (
         _get_setting("FRONTEND_BASE_URL", "http://127.0.0.1:5500") or ""
     ).rstrip("/")
@@ -81,8 +122,7 @@ def send_password_reset_link(recipient: str, token: str) -> None:
         raise EmailDeliveryError("FRONTEND_BASE_URL must be an HTTP(S) URL")
 
     link = f"{base_url}/?{urlencode({'reset_password': token})}"
-    _send_email(
-        recipient,
+    return (
         "Reset your Snip password",
         "We received a request to reset your Snip password.\n\n"
         f"Open this one-time link within 10 minutes:\n{link}\n\n"
@@ -91,14 +131,23 @@ def send_password_reset_link(recipient: str, token: str) -> None:
 
 
 def send_password_reset_code(recipient: str, code: str) -> None:
-    _send_email(
-        recipient,
+    subject, body = password_reset_code_content(code)
+    _send_email(recipient, subject, body)
+
+
+def password_reset_code_content(code: str) -> tuple[str, str]:
+    return (
         "Your Snip password reset code",
         f"Your password reset code is {code}. It expires in 10 minutes and can only be used once.",
     )
 
 
 def send_password_setup_link(recipient: str, token: str) -> None:
+    subject, body = password_setup_content(token)
+    _send_email(recipient, subject, body)
+
+
+def password_setup_content(token: str) -> tuple[str, str]:
     base_url = (
         _get_setting("FRONTEND_BASE_URL", "http://127.0.0.1:5500") or ""
     ).rstrip("/")
@@ -106,10 +155,13 @@ def send_password_setup_link(recipient: str, token: str) -> None:
         raise EmailDeliveryError("FRONTEND_BASE_URL must be an HTTP(S) URL")
 
     link = f"{base_url}/?{urlencode({'setup_password': token})}"
-    _send_email(
-        recipient,
+    return (
         "Set up your Snip account",
         "Your workspace admin created a Snip account for you.\n\n"
         f"Open this one-time link within 24 hours to choose your permanent password:\n{link}\n\n"
         "If you were not expecting this invitation, you can ignore this message.",
     )
+
+
+def send_email_message(recipient: str, subject: str, body: str) -> None:
+    _send_email(recipient, subject, body)

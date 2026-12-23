@@ -1,0 +1,140 @@
+import asyncio
+import json
+import logging
+import os
+from datetime import datetime
+from typing import TypedDict
+from uuid import UUID
+
+from aio_pika.abc import AbstractIncomingMessage
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import Session
+
+from src.db import Click, LinkActivity, worker_session
+from src.integrations.task_queue import QueueUnavailableError, TaskQueue
+
+logger = logging.getLogger(__name__)
+WORKER_CONCURRENCY = 10
+QUEUE_RETRY_SECONDS = 5
+
+
+class ClickEvent(TypedDict):
+    event_id: str
+    link_id: int
+    ip_address: str
+    user_agent: str | None
+    clicked_at: datetime
+
+
+def _parse_click_event(body: bytes) -> ClickEvent:
+    payload = json.loads(body)
+    if not isinstance(payload, dict):
+        raise ValueError("Click event must be an object")
+
+    event_id = payload["event_id"]
+    link_id = payload["link_id"]
+    ip_address = payload["ip_address"]
+    user_agent = payload.get("user_agent")
+    clicked_at = datetime.fromisoformat(payload["clicked_at"])
+    if not isinstance(event_id, str):
+        raise ValueError("event_id must be a string")
+    UUID(event_id)
+    if not isinstance(link_id, int) or isinstance(link_id, bool) or link_id < 1:
+        raise ValueError("link_id must be a positive integer")
+    if not isinstance(ip_address, str) or not 1 <= len(ip_address) <= 45:
+        raise ValueError("ip_address must be a non-empty string of at most 45 chars")
+    if user_agent is not None and not isinstance(user_agent, str):
+        raise ValueError("user_agent must be a string or null")
+    if clicked_at.tzinfo is None:
+        raise ValueError("clicked_at must include a timezone")
+    return {
+        "event_id": event_id,
+        "link_id": link_id,
+        "ip_address": ip_address,
+        "user_agent": user_agent,
+        "clicked_at": clicked_at,
+    }
+
+
+def _insert_click_once(db: Session, event: ClickEvent) -> bool:
+    dialect = db.get_bind().dialect.name
+    if dialect == "postgresql":
+        insert = postgresql_insert
+    elif dialect == "sqlite":
+        insert = sqlite_insert
+    else:
+        raise RuntimeError(f"Unsupported click database dialect: {dialect}")
+
+    statement = (
+        insert(Click)
+        .values(**event)
+        .on_conflict_do_nothing(index_elements=[Click.event_id])
+        .returning(Click.click_id)
+    )
+    return db.execute(statement).scalar_one_or_none() is not None
+
+
+async def process_click_message(message: AbstractIncomingMessage) -> None:
+    try:
+        event = _parse_click_event(message.body)
+    except (KeyError, TypeError, UnicodeDecodeError, ValueError) as exc:
+        logger.warning(
+            "Rejecting malformed click event message_id=%s error=%s",
+            message.message_id,
+            type(exc).__name__,
+        )
+        await message.reject(requeue=False)
+        return
+
+    async with message.process(requeue=True):
+        with worker_session() as db:
+            if not _insert_click_once(db, event):
+                return
+            db.add(
+                LinkActivity(
+                    link_id=event["link_id"],
+                    action="visit",
+                    created_at=event["clicked_at"],
+                )
+            )
+            db.commit()
+        logger.info("Persisted click event_id=%s", event["event_id"])
+
+
+async def run_worker(queue: TaskQueue) -> None:
+    while True:
+        try:
+            await queue.consume(process_click_message)
+            logger.info(
+                "Click writer is listening with concurrency=%s",
+                WORKER_CONCURRENCY,
+            )
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            raise
+        except QueueUnavailableError:
+            logger.exception(
+                "Click queue unavailable; retrying in %s seconds",
+                QUEUE_RETRY_SECONDS,
+            )
+            await asyncio.sleep(QUEUE_RETRY_SECONDS)
+
+
+async def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    queue = TaskQueue.from_environment(
+        prefetch_count=WORKER_CONCURRENCY,
+        queue_name=os.getenv("CLICK_QUEUE_NAME", "clicks.write"),
+    )
+    try:
+        await run_worker(queue)
+    finally:
+        await queue.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

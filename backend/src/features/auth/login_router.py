@@ -24,10 +24,11 @@ from src.db import (
     get_db,
 )
 from src.integrations.email import (
-    EmailDeliveryError,
-    send_password_reset_code,
-    send_password_reset_link,
+    password_reset_code_content,
+    password_reset_link_content,
 )
+from src.integrations.email_queue import create_email_job, publish_email_job
+from src.integrations.task_queue import QueueUnavailableError
 from src.features.auth.security import (
     create_access_token,
     create_password_change_token,
@@ -330,7 +331,8 @@ def request_password_reset(
             code_hash=hash_pass(credential),
             expires_at=now + PASSWORD_RESET_TTL,
         )
-        send_reset_email = send_password_reset_code
+        email_subject, email_body = password_reset_code_content(credential)
+        priority = 10
     else:
         credential = secrets.token_urlsafe(32)
         challenge = PasswordResetLink(
@@ -338,19 +340,32 @@ def request_password_reset(
             token_hash=hashlib.sha256(credential.encode("utf-8")).hexdigest(),
             expires_at=now + PASSWORD_RESET_TTL,
         )
-        send_reset_email = send_password_reset_link
+        email_subject, email_body = password_reset_link_content(credential)
+        priority = 5
     db.add(challenge)
+    db.flush()
+    challenge_id = (
+        challenge.challenge_id
+        if is_otp
+        else challenge.reset_link_id
+    )
+    email_job = create_email_job(
+        db,
+        user.email,
+        email_subject,
+        email_body,
+        priority=priority,
+        dedupe_key=f"password-reset:{'otp' if is_otp else 'link'}:{challenge_id}",
+    )
     db.commit()
 
     try:
-        send_reset_email(user.email, credential)
-    except EmailDeliveryError as exc:
-        logger.exception("Password reset email delivery failed")
-        challenge.consumed_at = now
-        db.commit()
+        publish_email_job(email_job)
+    except QueueUnavailableError as exc:
+        logger.exception("Could not enqueue password reset email")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Could not send the reset email. Try again later.",
+            detail="Could not queue the reset email. Try again later.",
         ) from exc
 
     return generic_response

@@ -1,15 +1,19 @@
 import argparse
+import asyncio
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 import json
 import math
+import os
 from statistics import median
 import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+import aio_pika
 
 from src.features.links.router import _get_redirect_redis
 
@@ -81,30 +85,77 @@ def redis_snapshot() -> dict:
     }
 
 
+def click_queue_depth() -> int:
+    async def read_depth() -> int:
+        connection = await aio_pika.connect_robust(
+            os.getenv("RABBITMQ_URL", "amqp://guest:guest@localhost:5672/"),
+            timeout=5,
+        )
+        try:
+            channel = await connection.channel()
+            queue = await channel.declare_queue("clicks.write", durable=True)
+            return int(queue.declaration_result.message_count)
+        finally:
+            await connection.close()
+
+    return asyncio.run(read_depth())
+
+
 def run_level(url: str, rate: int, duration: int, client_ips: int, record_clicks: bool):
     worker_count = min(250, max(20, rate * 2))
     statuses = Counter()
     latencies = []
     before_redis = redis_snapshot()
+    before_queue_depth = click_queue_depth()
+    queue_depth_samples = [before_queue_depth]
+    stop_sampling = threading.Event()
+    sampling_errors = []
+
+    def sample_queue_depth() -> None:
+        while not stop_sampling.wait(1):
+            try:
+                queue_depth_samples.append(click_queue_depth())
+            except Exception as exc:
+                sampling_errors.append(exc)
+                stop_sampling.set()
+
+    sampler = threading.Thread(target=sample_queue_depth, daemon=True)
+    sampler.start()
 
     started = time.perf_counter()
     request_count = rate * duration
-    with ThreadPoolExecutor(max_workers=worker_count) as executor:
-        futures = []
-        for sequence in range(request_count):
-            target_time = started + sequence / rate
-            delay = target_time - time.perf_counter()
-            if delay > 0:
-                time.sleep(delay)
-            futures.append(
-                executor.submit(request_once, url, sequence, client_ips, record_clicks)
-            )
-        for future in as_completed(futures):
-            status_code, latency_ms = future.result()
-            statuses[status_code] += 1
-            latencies.append(latency_ms)
+    try:
+        with ThreadPoolExecutor(max_workers=worker_count) as executor:
+            futures = []
+            for sequence in range(request_count):
+                target_time = started + sequence / rate
+                delay = target_time - time.perf_counter()
+                if delay > 0:
+                    time.sleep(delay)
+                futures.append(
+                    executor.submit(
+                        request_once,
+                        url,
+                        sequence,
+                        client_ips,
+                        record_clicks,
+                    )
+                )
+            for future in as_completed(futures):
+                status_code, latency_ms = future.result()
+                statuses[status_code] += 1
+                latencies.append(latency_ms)
+    finally:
+        stop_sampling.set()
+        sampler.join()
+    if sampling_errors:
+        raise RuntimeError(
+            "Could not sample RabbitMQ click queue depth"
+        ) from sampling_errors[0]
 
     after_redis = redis_snapshot()
+    after_queue_depth = click_queue_depth()
+    queue_depth_samples.append(after_queue_depth)
 
     return {
         "target_requests_per_second": rate,
@@ -117,6 +168,9 @@ def run_level(url: str, rate: int, duration: int, client_ips: int, record_clicks
         "latency_ms_p95": percentile(latencies, 0.95),
         "redis_command_delta": after_redis["commands"] - before_redis["commands"],
         "redis_eval_delta": after_redis["eval_calls"] - before_redis["eval_calls"],
+        "click_queue_depth_before": before_queue_depth,
+        "click_queue_depth_after": after_queue_depth,
+        "click_queue_depth_max": max(queue_depth_samples),
     }
 
 
@@ -200,7 +254,8 @@ def main() -> None:
         report["levels"].append(result)
         print(
             "rate=%s target_rps=%s completed=%s statuses=%s "
-            "p50_ms=%.2f p95_ms=%.2f redis_commands=%s redis_eval=%s"
+            "p50_ms=%.2f p95_ms=%.2f redis_commands=%s redis_eval=%s "
+            "click_queue_depth=%s->%s max=%s"
             % (
                 rate,
                 result["target_requests_per_second"],
@@ -210,6 +265,9 @@ def main() -> None:
                 result["latency_ms_p95"],
                 result["redis_command_delta"],
                 result["redis_eval_delta"],
+                result["click_queue_depth_before"],
+                result["click_queue_depth_after"],
+                result["click_queue_depth_max"],
             )
         )
 

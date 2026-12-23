@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from sqlalchemy import (
     String,
     ForeignKey,
@@ -15,15 +16,20 @@ from sqlalchemy.orm import (
     mapped_column,
     DeclarativeBase,
     relationship,
+    Session,
     sessionmaker,
 )
+from collections.abc import Generator
 from sqlalchemy.sql import func
 from datetime import datetime
 from enum import Enum
+import os
 
-SQLALCHEMY_DATABASE_URL = (
-    "postgresql://postgres:ASNRangusumathi%402006@localhost:5432/snip"
-)
+SQLALCHEMY_DATABASE_URL = os.environ.get("DATABASE_URL")
+if not SQLALCHEMY_DATABASE_URL:
+    raise RuntimeError(
+        "DATABASE_URL must be configured in backend/.env or the environment"
+    )
 
 engine = create_engine(SQLALCHEMY_DATABASE_URL)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
@@ -38,6 +44,43 @@ def get_db():
             db.execute(text("SET ROLE snip_app"))
             db.commit()
             role_set = True
+        yield db
+    finally:
+        try:
+            if postgres:
+                db.rollback()
+                if role_set:
+                    db.execute(
+                        text(
+                            "SELECT set_config('snip.user_id', '', false), "
+                            "set_config('snip.allow_public_link_lookup', '', false), "
+                            "set_config('snip.allow_deleted_link_lookup', '', false)"
+                        )
+                    )
+                    db.execute(text("RESET ROLE"))
+                    db.commit()
+        finally:
+            db.close()
+
+
+@contextmanager
+def worker_session(
+    actor_user_id: int | None = None,
+) -> Generator[Session, None, None]:
+    db = SessionLocal()
+    postgres = db.get_bind().dialect.name == "postgresql"
+    role_set = False
+    try:
+        if postgres:
+            db.execute(text("SET ROLE snip_app"))
+            db.commit()
+            role_set = True
+            if actor_user_id is not None:
+                db.execute(
+                    text("SELECT set_config('snip.user_id', :user_id, false)"),
+                    {"user_id": str(actor_user_id)},
+                )
+                db.commit()
         yield db
     finally:
         try:
@@ -253,6 +296,11 @@ class WorkspaceMembership(Base):
 class Link(Base):
     __tablename__ = "links"
     __table_args__ = (
+        UniqueConstraint(
+            "created_by_user_id",
+            "idempotency_key",
+            name="uq_links_created_by_idempotency_key",
+        ),
         CheckConstraint(
             "rate_limit_requests BETWEEN 1 AND 1000000",
             name="ck_links_rate_limit_requests",
@@ -281,6 +329,8 @@ class Link(Base):
     rate_limit_window_seconds: Mapped[int] = mapped_column(
         Integer, nullable=False, default=60, server_default="60"
     )
+    idempotency_key: Mapped[str | None] = mapped_column(String(255))
+    idempotency_hash: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -295,8 +345,13 @@ class Link(Base):
 
 class LinkShare(Base):
     __tablename__ = "link_shares"
+    __table_args__ = (
+        UniqueConstraint("event_id", name="uq_link_shares_event_id"),
+        UniqueConstraint("link_id", "viewer_user_id"),
+    )
 
     share_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    event_id: Mapped[str | None] = mapped_column(String(36))
     link_id: Mapped[int] = mapped_column(
         ForeignKey("links.link_id", ondelete="CASCADE"), nullable=False, index=True
     )
@@ -311,11 +366,11 @@ class LinkShare(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
-    __table_args__ = (UniqueConstraint("link_id", "viewer_user_id"),)
-
-
 class LinkActivity(Base):
     __tablename__ = "link_activity"
+    __table_args__ = (
+        UniqueConstraint("event_id", name="uq_link_activity_event_id"),
+    )
 
     activity_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     link_id: Mapped[int] = mapped_column(
@@ -325,6 +380,7 @@ class LinkActivity(Base):
         ForeignKey("users.user_id", ondelete="SET NULL"), nullable=True
     )
     action: Mapped[str] = mapped_column(String(30), nullable=False)
+    event_id: Mapped[str | None] = mapped_column(String(36))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -332,8 +388,10 @@ class LinkActivity(Base):
 
 class Click(Base):
     __tablename__ = "clicks"
+    __table_args__ = (UniqueConstraint("event_id", name="uq_clicks_event_id"),)
 
     click_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(36), nullable=False)
     link_id: Mapped[int] = mapped_column(
         ForeignKey("links.link_id", ondelete="CASCADE"), nullable=False, index=True
     )
@@ -343,4 +401,126 @@ class Click(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
+
+class Report(Base):
+    __tablename__ = "reports"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'running', 'ready', 'failed')",
+            name="ck_reports_status",
+        ),
+        CheckConstraint("days IN (7, 30, 90)", name="ck_reports_days"),
+    )
+
+    report_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(
+        ForeignKey("workspaces.workspace_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    requested_by_user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.user_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    days: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="queued", server_default="queued"
+    )
+    content: Mapped[str | None] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+    __table_args__ = (
+        UniqueConstraint("event_id", name="uq_notifications_event_id"),
+    )
+
+    notification_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    link_id: Mapped[int] = mapped_column(
+        ForeignKey("links.link_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    message: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class EmailJob(Base):
+    __tablename__ = "email_jobs"
+    __table_args__ = (
+        UniqueConstraint("dedupe_key", name="uq_email_jobs_dedupe_key"),
+        CheckConstraint(
+            "status IN ('queued', 'sending', 'retrying', 'failed', 'sent')",
+            name="ck_email_jobs_status",
+        ),
+        CheckConstraint("priority BETWEEN 0 AND 10", name="ck_email_jobs_priority"),
+    )
+
+    job_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    dedupe_key: Mapped[str | None] = mapped_column(String(255))
+    recipient: Mapped[str] = mapped_column(String(255), nullable=False)
+    subject: Mapped[str] = mapped_column(String(255), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    priority: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=5, server_default="5"
+    )
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="queued", server_default="queued"
+    )
+    attempt_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    retry_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    last_error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class EmailLog(Base):
+    __tablename__ = "email_log"
+    __table_args__ = (
+        UniqueConstraint(
+            "job_id",
+            "attempt_number",
+            name="uq_email_log_job_attempt",
+        ),
+    )
+
+    log_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    job_id: Mapped[str] = mapped_column(
+        ForeignKey("email_jobs.job_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    attempt_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    attempted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    succeeded: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    error: Mapped[str | None] = mapped_column(Text)
 

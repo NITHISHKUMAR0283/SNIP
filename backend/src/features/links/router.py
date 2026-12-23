@@ -1,12 +1,25 @@
 import csv
+import hashlib
 import io
+import json
 import logging
 import os
 import re
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from functools import partial
+from anyio.from_thread import run as run_async
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    status,
+)
 from fastapi.responses import RedirectResponse
 from qrcode import QRCode
 from qrcode.image.svg import SvgImage
@@ -32,7 +45,6 @@ def _get_storage():
 from src.db import (
     Link,
     LinkActivity,
-    Click,
     LinkShare,
     User,
     UserStatus,
@@ -51,6 +63,11 @@ from .schemas import (
     LinkUpdate,
 )
 from src.features.workspaces.router import _get_membership, _get_workspace
+from src.features.links.events import record_share_event
+from src.integrations.click_queue import click_queue
+from src.integrations.email_queue import publish_email_job
+from src.integrations.link_expiry_queue import link_expiry_delay_queue
+from src.integrations.task_queue import QueueUnavailableError
 
 router = APIRouter(tags=["links"])
 logger = logging.getLogger(__name__)
@@ -161,12 +178,14 @@ def _record_activity(
     link: Link,
     actor_user_id: int | None,
     action: str,
+    event_id: str | None = None,
 ) -> None:
     db.add(
         LinkActivity(
             link_id=link.link_id,
             actor_user_id=actor_user_id,
             action=action,
+            event_id=event_id,
         )
     )
 
@@ -331,12 +350,43 @@ def create_link(
     data: LinkCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
     logger.info("Handling POST /links")
     workspace = _get_workspace(db, data.workspace_id, current_user.tenant_id)
     membership = _get_membership(db, workspace.workspace_id, current_user.user_id)
     if membership.role == "viewer":
         raise HTTPException(status_code=403, detail="Viewers cannot create links")
+    if idempotency_key is not None:
+        idempotency_key = idempotency_key.strip()
+        if not 1 <= len(idempotency_key) <= 255:
+            raise HTTPException(
+                status_code=400,
+                detail="Idempotency-Key must contain 1 to 255 characters",
+            )
+        request_hash = hashlib.sha256(
+            json.dumps(
+                data.model_dump(mode="json"),
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+        existing = db.scalar(
+            select(Link).where(
+                Link.created_by_user_id == current_user.user_id,
+                Link.idempotency_key == idempotency_key,
+            )
+        )
+        if existing is not None:
+            if existing.idempotency_hash != request_hash:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Idempotency-Key was already used for a different request",
+                )
+            return _link_response(db, existing)
+    else:
+        request_hash = None
+
     alias = _validate_alias(data.alias) if data.alias else secrets.token_urlsafe(6)
     link = Link(
         workspace_id=workspace.workspace_id,
@@ -346,6 +396,8 @@ def create_link(
         alias=alias,
         rate_limit_requests=data.rate_limit_requests,
         rate_limit_window_seconds=data.rate_limit_window_seconds,
+        idempotency_key=idempotency_key,
+        idempotency_hash=request_hash,
     )
     db.add(link)
     try:
@@ -355,6 +407,20 @@ def create_link(
         db.commit()
     except IntegrityError as exc:
         db.rollback()
+        if idempotency_key is not None:
+            existing = db.scalar(
+                select(Link).where(
+                    Link.created_by_user_id == current_user.user_id,
+                    Link.idempotency_key == idempotency_key,
+                )
+            )
+            if existing is not None:
+                if existing.idempotency_hash != request_hash:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Idempotency-Key was already used for a different request",
+                    ) from exc
+                return _link_response(db, existing)
         raise HTTPException(status_code=409, detail="Alias is already in use") from exc
     return response
 
@@ -763,9 +829,26 @@ def move_link_to_trash(
 ):
     link = _ensure_manage_access(db, link_id, current_user)
     link.deleted_at = datetime.now(timezone.utc)
+    deleted_at = link.deleted_at
     db.query(LinkShare).filter(LinkShare.link_id == link_id).delete()
     _record_activity(db, link, current_user.user_id, "trashed")
     db.commit()
+    try:
+        run_async(
+            partial(
+                link_expiry_delay_queue.publish_payload,
+                {
+                    "link_id": link_id,
+                    "deleted_at": deleted_at.isoformat(),
+                },
+                message_id=str(uuid.uuid4()),
+            )
+        )
+    except QueueUnavailableError:
+        logger.exception(
+            "Could not schedule delayed trash cleanup link_id=%s; periodic cleanup remains enabled",
+            link_id,
+        )
 
 
 @router.post("/links/{link_id}/restore", response_model=LinkResponse)
@@ -881,22 +964,37 @@ def share_link(
         if data.expires_in_days is not None
         else None
     )
+    event_id = str(uuid.uuid4())
     if existing is not None:
         share = existing
+        share.event_id = event_id
         share.shared_by_user_id = current_user.user_id
         share.expires_at = expires_at
         share.created_at = now
     else:
         share = LinkShare(
+            event_id=event_id,
             link_id=link_id,
             viewer_user_id=viewer.user_id,
             shared_by_user_id=current_user.user_id,
             expires_at=expires_at,
         )
         db.add(share)
-    _record_activity(db, link, current_user.user_id, "shared")
+    email_job = record_share_event(db, link, viewer, current_user, event_id)
     db.commit()
     db.refresh(share)
+    if email_job is not None and email_job.status == "queued":
+        try:
+            publish_email_job(email_job)
+        except QueueUnavailableError as exc:
+            logger.exception(
+                "Could not enqueue share email event_id=%s",
+                event_id,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="The share was saved, but its email could not be queued",
+            ) from exc
     return {
         "share_id": share.share_id,
         "viewer_user_id": viewer.user_id,
@@ -988,13 +1086,28 @@ def redirect_short_link(
         )
 
     if not _is_nonhuman_redirect(request):
-        db.add(
-            Click(
-                link_id=link.link_id,
-                ip_address=client_ip,
-                user_agent=request.headers.get("user-agent"),
+        event_id = str(uuid.uuid4())
+        try:
+            run_async(
+                partial(
+                    click_queue.publish_payload,
+                    {
+                        "event_id": event_id,
+                        "link_id": link.link_id,
+                        "ip_address": client_ip,
+                        "user_agent": request.headers.get("user-agent"),
+                        "clicked_at": now.isoformat(),
+                    },
+                    message_id=event_id,
+                )
             )
-        )
-        _record_activity(db, link, None, "visit")
-        db.commit()
+        except QueueUnavailableError as exc:
+            logger.exception(
+                "Could not enqueue click event event_id=%s",
+                event_id,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Click tracking is temporarily unavailable",
+            ) from exc
     return RedirectResponse(destination_url, status_code=302)

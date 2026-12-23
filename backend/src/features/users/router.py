@@ -16,7 +16,9 @@ from src.features.auth.security import (
     hash_pass,
 )
 from src.features.users.schemas import UserCreate, UserCreateResponse, UserResponse
-from src.integrations.email import EmailDeliveryError, send_password_setup_link
+from src.integrations.email import password_setup_content
+from src.integrations.email_queue import create_email_job, publish_email_job
+from src.integrations.task_queue import QueueUnavailableError
 
 router = APIRouter(prefix="/users", tags=["users"])
 logger = logging.getLogger(__name__)
@@ -73,7 +75,7 @@ def create_user(
     )
     db.add(new_user)
     setup_link_sent = user_data.delivery_method == "setup_link"
-    setup_invitation = None
+    setup_email_job = None
     now = datetime.now(timezone.utc)
     if setup_link_sent:
         db.flush()
@@ -84,22 +86,27 @@ def create_user(
             expires_at=now + PASSWORD_SETUP_LINK_EXPIRY,
         )
         db.add(setup_link)
-        setup_invitation = (setup_token, setup_link)
+        subject, body = password_setup_content(setup_token)
+        setup_email_job = create_email_job(
+            db,
+            new_user.email,
+            subject,
+            body,
+            priority=5,
+            dedupe_key=f"setup:{setup_link.setup_link_id}",
+        )
     db.commit()
     db.refresh(new_user)
 
-    if setup_invitation is not None:
-        setup_token, setup_link = setup_invitation
+    if setup_link_sent and setup_email_job is not None:
         try:
-            send_password_setup_link(new_user.email, setup_token)
-        except EmailDeliveryError as exc:
-            logger.exception("Password setup email delivery failed")
-            setup_link.consumed_at = now
-            db.commit()
+            publish_email_job(setup_email_job)
+        except QueueUnavailableError as exc:
+            logger.exception("Could not enqueue password setup email")
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=(
-                    "The account was created, but the setup email could not be sent. "
+                    "The account was created, but its setup email could not be queued. "
                     "Use People to resend a setup link or generate a temporary password."
                 ),
             ) from exc
@@ -187,17 +194,25 @@ def resend_setup_link(
         expires_at=now + PASSWORD_SETUP_LINK_EXPIRY,
     )
     db.add(setup_link)
+    db.flush()
+    subject, body = password_setup_content(token)
+    email_job = create_email_job(
+        db,
+        user.email,
+        subject,
+        body,
+        priority=5,
+        dedupe_key=f"setup:{setup_link.setup_link_id}",
+    )
     db.commit()
 
     try:
-        send_password_setup_link(user.email, token)
-    except EmailDeliveryError as exc:
-        logger.exception("Password setup email delivery failed")
-        setup_link.consumed_at = now
-        db.commit()
+        publish_email_job(email_job)
+    except QueueUnavailableError as exc:
+        logger.exception("Could not enqueue password setup email")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Could not send the setup email. Try again later.",
+            detail="Could not queue the setup email. Try again later.",
         ) from exc
 
     return {"detail": "A new setup link was sent to the user."}

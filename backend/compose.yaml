@@ -1,0 +1,71 @@
+services:
+  rabbitmq:
+    image: rabbitmq:3-management
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+
+  click-writer:
+    build: .
+    command: ["python", "-m", "src.jobs.click_worker"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL for the click and report workers}
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  report-worker:
+    build: .
+    command: ["python", "-m", "src.jobs.report_worker"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL for the click and report workers}
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  email-worker:
+    build: .
+    command: ["python", "-m", "src.jobs.email_worker"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL for all workers}
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET to encrypt queued email bodies}
+      EMAIL_ENCRYPTION_KEY: ${EMAIL_ENCRYPTION_KEY:-}
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_FROM: "SNIP <noreply@localhost>"
+      SMTP_STARTTLS: "false"
+      EMAIL_RETRY_DELAYS_SECONDS: ${EMAIL_RETRY_DELAYS_SECONDS:-10,60,600}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    restart: unless-stopped
+
+  link-expiry-worker:
+    build: .
+    command: ["python", "-m", "src.jobs.link_expiry_worker"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL for all workers}
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      LINK_RETENTION_SECONDS: ${LINK_RETENTION_SECONDS:-2592000}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
