@@ -196,6 +196,7 @@ app.include_router(tasks_router)
 @app.on_event("startup")
 async def start_link_cleanup_job() -> None:
     global link_cleanup_task
+    await click_queue.start()
     link_cleanup_task = asyncio.create_task(_run_link_cleanup_job())
 
 

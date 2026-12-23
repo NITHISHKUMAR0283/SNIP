@@ -49,7 +49,7 @@ router = APIRouter(prefix="/login", tags=["login"])
 logger = logging.getLogger(__name__)
 PASSWORD_RESET_TTL = timedelta(minutes=10)
 PASSWORD_RESET_COOLDOWN = timedelta(seconds=60)
-PASSWORD_RESET_MAX_ATTEMPTS = 6
+PASSWORD_RESET_MAX_ATTEMPTS = 5
 GOOGLE_ID_TOKEN_CLOCK_SKEW_SECONDS = 60
 
 

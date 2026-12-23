@@ -95,6 +95,69 @@ container started by Compose. If the worker is in Docker but RabbitMQ is on
 Windows, its `RABBITMQ_URL` must use `host.docker.internal` instead of
 `localhost`.
 
+The click publisher has a bounded in-memory buffer of 1,000 events. The buffer
+survives RabbitMQ outages while the API process stays running; it is not
+persistent across an API restart. Overflow events are dropped with a warning
+and an increasing `overflow_count`.
+
+For T14.1, keep the API, Redis, and RabbitMQ running, use a disposable test
+database, and stop the click writer first. The queue must be empty. The script
+temporarily raises the `smalleer` link's rate limit and restores it afterward.
+It sends 1,000 redirects, verifies 302 responses and a queue depth of 1,000,
+then exits without starting a worker or clearing the queue:
+
+```powershell
+python .\ac14_click_queue_test.py
+```
+
+The script always targets `http://127.0.0.1:8000/r/smalleer` and looks up its
+active `links.link_id` from the database. Its default rate is 1,000 redirects
+per second; use `--rate 10` for T14.3 so the 60-second PostgreSQL outage can
+overlap the load. Progress prints every 100 requests. Add `--drain` to T14.1
+to have the script start a worker and verify the queue reaches zero and the
+click-row count increases by exactly 1,000. Otherwise start the writer
+manually for T14.2.
+
+The click writer prefetches 10 messages, so up to 10 deliveries may show as
+unacknowledged while they are being processed. On a database failure, the worker
+publishes the persistent event to a durable TTL retry queue (10, 60, then 600
+seconds) and acknowledges the original delivery only after that publish
+succeeds. After three delayed retries, a further failure is published to the
+durable `clicks.dlq` queue. If RabbitMQ is unavailable while scheduling a retry
+or dead-letter, the original message is requeued. The worker's database writes
+run off the event loop and SQLAlchemy checks stale connections on checkout. The
+worker declares all retry queues and the DLQ at startup, so they appear in the
+RabbitMQ UI even when empty. Override the defaults with
+`CLICK_RETRY_DELAYS_SECONDS` if needed. Restart an older worker process after
+deploying these changes so its current unacknowledged deliveries are returned
+to RabbitMQ.
+
+For T14.3, the script sends an untracked warm-up redirect before the measured
+load. Stop PostgreSQL after load begins, keep it down for 60 seconds, and
+restart it before the script finishes:
+
+```powershell
+python .\ac14_click_queue_test.py --rate 10
+```
+
+For T14.4, stop RabbitMQ and run 200 redirects:
+
+```powershell
+python .\ac14_click_queue_test.py --requests 200 --broker-down
+```
+
+For T14.5, keep RabbitMQ down and send 1,200 redirects. The API should retain
+1,000 events and log/count 200 overflows:
+
+```powershell
+python .\ac14_click_queue_test.py --requests 1200 --broker-down
+```
+
+Restart RabbitMQ while leaving the API running; the background publisher
+replays retained events. Start the click writer to persist them. The
+`--broker-down` option verifies redirect statuses and reports the expected
+buffer/overflow counts; confirm the actual overflow count in API logs.
+
 ## Implementation map (AC14–AC24)
 
 The features below are implemented in the backend. Use the linked file and

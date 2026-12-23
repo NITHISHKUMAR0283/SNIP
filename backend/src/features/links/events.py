@@ -19,6 +19,7 @@ def record_share_event(
             select(EmailJob).where(EmailJob.dedupe_key == f"share:{event_id}")
         )
 
+    db.flush()
     share = db.scalar(
         select(LinkShare).where(
             LinkShare.link_id == link.link_id,

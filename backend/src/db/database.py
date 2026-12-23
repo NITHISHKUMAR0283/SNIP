@@ -19,7 +19,9 @@ from sqlalchemy.orm import (
     Session,
     sessionmaker,
 )
+from sqlalchemy.engine import make_url
 from collections.abc import Generator
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.sql import func
 from datetime import datetime
 from enum import Enum
@@ -31,7 +33,15 @@ if not SQLALCHEMY_DATABASE_URL:
         "DATABASE_URL must be configured in backend/.env or the environment"
     )
 
-engine = create_engine(SQLALCHEMY_DATABASE_URL)
+engine_options: dict[str, object] = {}
+if make_url(SQLALCHEMY_DATABASE_URL).get_backend_name() == "postgresql":
+    engine_options["connect_args"] = {"connect_timeout": 5}
+
+engine = create_engine(
+    SQLALCHEMY_DATABASE_URL,
+    pool_pre_ping=True,
+    **engine_options,
+)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
@@ -61,6 +71,21 @@ def get_db():
                     db.commit()
         finally:
             db.close()
+
+
+def get_redirect_db() -> Generator[Session | None, None, None]:
+    db = SessionLocal()
+    try:
+        try:
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text("SET LOCAL ROLE snip_app"))
+        except SQLAlchemyError:
+            db.invalidate()
+            yield None
+            return
+        yield db
+    finally:
+        db.close()
 
 
 @contextmanager

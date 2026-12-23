@@ -18,6 +18,7 @@ from .schemas import AdminCreate, AdminResponse
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 logger = logging.getLogger(__name__)
+PERSONAL_EMAIL_DOMAINS = {"gmail.com", "googlemail.com", "outlook.com", "yahoo.com"}
 
 
 def _create_admin(admin_data: AdminCreate, db: Session) -> User:
@@ -35,13 +36,16 @@ def _create_admin(admin_data: AdminCreate, db: Session) -> User:
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Enter a valid company email address",
         )
-    if email_domain in {"gmail.com", "googlemail.com"} or company_domain in {
-        "gmail.com",
-        "googlemail.com",
-    }:
+    if (
+        email_domain in PERSONAL_EMAIL_DOMAINS
+        or company_domain in PERSONAL_EMAIL_DOMAINS
+    ):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Use your company email address; Gmail accounts cannot create a workspace",
+            detail=(
+                "Use your company email address; personal email providers "
+                "cannot create a workspace"
+            ),
         )
     if email_domain != company_domain:
         raise HTTPException(

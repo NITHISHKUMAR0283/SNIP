@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import logging
 import os
 from pathlib import Path
 import secrets
@@ -10,9 +11,10 @@ from fastapi.security import OAuth2PasswordBearer
 from google_auth_oauthlib.flow import Flow
 from pwdlib import PasswordHash
 from sqlalchemy import select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from src.db import User, UserStatus, get_db
+from src.db import User, UserStatus, get_db, get_redirect_db
 
 JWT_SECRET_ENV = "JWT_SECRET"
 JWT_ALGORITHM = "HS256"
@@ -29,6 +31,7 @@ GOOGLE_SCOPES = [
 password_hash = PasswordHash.recommended()
 oauth_schema = OAuth2PasswordBearer(tokenUrl="login")
 optional_oauth_schema = OAuth2PasswordBearer(tokenUrl="login", auto_error=False)
+logger = logging.getLogger(__name__)
 
 
 def _get_jwt_secret() -> str:
@@ -186,9 +189,9 @@ def get_curr_user(
 
 def get_optional_curr_user(
     token: str | None = Depends(optional_oauth_schema),
-    db: Session = Depends(get_db),
+    db: Session | None = Depends(get_redirect_db),
 ) -> User | None:
-    if token is None:
+    if token is None or db is None:
         return None
 
     payload = _decode_token(token)
@@ -202,12 +205,24 @@ def get_optional_curr_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    user = _get_token_user(payload, db)
+    try:
+        user = _get_token_user(payload, db)
+    except SQLAlchemyError:
+        logger.warning(
+            "Could not validate optional redirect user while database is unavailable"
+        )
+        db.invalidate()
+        return None
     if user.status != UserStatus.ACTIVE.value:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Account is not active",
             headers={"WWW-Authenticate": "Bearer"},
+        )
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(
+            text("SELECT set_config('snip.user_id', :user_id, true)"),
+            {"user_id": str(user.user_id)},
         )
     return user
 

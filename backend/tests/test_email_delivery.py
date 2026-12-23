@@ -146,6 +146,44 @@ class EmailDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(first_delivery.acked)
         self.assertTrue(duplicate_delivery.acked)
 
+    async def test_share_event_finds_pending_share_with_autoflush_disabled(self):
+        engine, test_session = _session_factory()
+        event_id = str(uuid4())
+        try:
+            with patch.dict(
+                os.environ, {"JWT_SECRET": "test-key-for-email-encryption"}
+            ):
+                with test_session() as db:
+                    db.autoflush = False
+                    link = Link(
+                        link_id=2,
+                        workspace_id=12,
+                        created_by_user_id=8,
+                        title="Project",
+                        destination_url="https://example.test",
+                        alias="project",
+                    )
+                    db.add(link)
+                    db.add(
+                        LinkShare(
+                            event_id=event_id,
+                            link_id=2,
+                            viewer_user_id=11,
+                            shared_by_user_id=8,
+                        )
+                    )
+                    viewer = SimpleNamespace(user_id=11, email="viewer@example.test")
+                    actor = SimpleNamespace(user_id=8, user_name="Coordinator")
+
+                    email_job = record_share_event(
+                        db, link, viewer, actor, event_id
+                    )
+
+                    self.assertIsNotNone(email_job)
+                    self.assertEqual(email_job.recipient, viewer.email)
+        finally:
+            engine.dispose()
+
     async def test_three_delayed_retries_then_failed_job_is_dead_lettered(self):
         engine, test_session = _session_factory()
         job_id = str(uuid4())

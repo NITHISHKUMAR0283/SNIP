@@ -7,8 +7,11 @@ import os
 import re
 import secrets
 import uuid
+from collections import OrderedDict
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import partial
+from threading import RLock
 from anyio.from_thread import run as run_async
 from fastapi import (
     APIRouter,
@@ -24,7 +27,7 @@ from fastapi.responses import RedirectResponse
 from qrcode import QRCode
 from qrcode.image.svg import SvgImage
 from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from minio.error import S3Error
 
@@ -51,6 +54,7 @@ from src.db import (
     Workspace,
     WorkspaceMembership,
     get_db,
+    get_redirect_db,
 )
 from src.features.auth.security import get_curr_user, get_optional_curr_user
 from src.jobs.link_cleanup import is_link_retention_expired
@@ -74,6 +78,7 @@ logger = logging.getLogger(__name__)
 ALIAS_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,50}$")
 REDIRECT_LIMIT_PER_MINUTE = 300
 REDIRECT_WINDOW_SECONDS = 60
+REDIRECT_LINK_CACHE_CAPACITY = 1000
 REDIRECT_RATE_LIMIT_SCRIPT = """
 local now = tonumber(ARGV[1])
 local window = tonumber(ARGV[2])
@@ -113,6 +118,100 @@ end
 return {max_count + 1, 0}
 """
 _redirect_redis = None
+
+
+@dataclass(frozen=True)
+class RedirectLinkSnapshot:
+    link_id: int
+    destination_url: str
+    rate_limit_requests: int
+    rate_limit_window_seconds: int
+
+
+_redirect_link_cache: OrderedDict[str, RedirectLinkSnapshot] = OrderedDict()
+_redirect_link_cache_lock = RLock()
+
+
+def _remember_redirect_link(
+    alias: str,
+    link: Link,
+) -> RedirectLinkSnapshot:
+    snapshot = RedirectLinkSnapshot(
+        link_id=link.link_id,
+        destination_url=link.destination_url,
+        rate_limit_requests=link.rate_limit_requests,
+        rate_limit_window_seconds=link.rate_limit_window_seconds,
+    )
+    with _redirect_link_cache_lock:
+        _redirect_link_cache[alias] = snapshot
+        _redirect_link_cache.move_to_end(alias)
+        if len(_redirect_link_cache) > REDIRECT_LINK_CACHE_CAPACITY:
+            _redirect_link_cache.popitem(last=False)
+    return snapshot
+
+
+def _cached_redirect_link(alias: str) -> RedirectLinkSnapshot | None:
+    with _redirect_link_cache_lock:
+        snapshot = _redirect_link_cache.get(alias)
+        if snapshot is not None:
+            _redirect_link_cache.move_to_end(alias)
+        return snapshot
+
+
+def _forget_redirect_link(alias: str) -> None:
+    with _redirect_link_cache_lock:
+        _redirect_link_cache.pop(alias, None)
+
+
+def _resolve_redirect_link(
+    alias: str,
+    db: Session | None,
+) -> RedirectLinkSnapshot:
+    if db is not None:
+        try:
+            _allow_public_link_lookup(db, include_deleted=True)
+            link = db.scalar(select(Link).where(Link.alias == alias))
+        except SQLAlchemyError as exc:
+            db.invalidate()
+            cached_link = _cached_redirect_link(alias)
+            if cached_link is None:
+                logger.exception(
+                    "Redirect lookup failed and no cached link exists alias=%s",
+                    alias,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Redirect lookup is temporarily unavailable",
+                ) from exc
+            logger.warning(
+                "Using cached redirect while database is unavailable alias=%s",
+                alias,
+            )
+            return cached_link
+
+        if link is None:
+            _forget_redirect_link(alias)
+            raise HTTPException(status_code=404, detail="Short link not found")
+        if link.deleted_at is not None:
+            _forget_redirect_link(alias)
+            raise HTTPException(
+                status_code=status.HTTP_410_GONE,
+                detail="Short link has been deleted",
+            )
+        return _remember_redirect_link(alias, link)
+
+    cached_link = _cached_redirect_link(alias)
+    if cached_link is None:
+        logger.error("Redirect database unavailable and no cache entry exists alias=%s", alias)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Redirect lookup is temporarily unavailable",
+        )
+    logger.warning(
+        "Using cached redirect while database is unavailable alias=%s",
+        alias,
+    )
+    return cached_link
 
 
 def _redirect_client_ip(request: Request) -> str:
@@ -1051,21 +1150,11 @@ def get_link_activity(
 def redirect_short_link(
     alias: str,
     request: Request,
-    db: Session = Depends(get_db),
+    db: Session | None = Depends(get_redirect_db),
     current_user: User | None = Depends(get_optional_curr_user),
 ):
     logger.info("Handling GET /r/{alias}")
-    _allow_public_link_lookup(db, include_deleted=True)
-    link = db.scalar(select(Link).where(Link.alias == alias))
-    if link is None:
-        raise HTTPException(status_code=404, detail="Short link not found")
-    if link.deleted_at is not None:
-        raise HTTPException(
-            status_code=status.HTTP_410_GONE,
-            detail="Short link has been deleted",
-        )
-
-    destination_url = link.destination_url
+    link = _resolve_redirect_link(alias, db)
     now = datetime.now(timezone.utc)
     client_ip = _redirect_client_ip(request)
     user_id = current_user.user_id if isinstance(current_user, User) else None
@@ -1087,27 +1176,17 @@ def redirect_short_link(
 
     if not _is_nonhuman_redirect(request):
         event_id = str(uuid.uuid4())
-        try:
-            run_async(
-                partial(
-                    click_queue.publish_payload,
-                    {
-                        "event_id": event_id,
-                        "link_id": link.link_id,
-                        "ip_address": client_ip,
-                        "user_agent": request.headers.get("user-agent"),
-                        "clicked_at": now.isoformat(),
-                    },
-                    message_id=event_id,
-                )
+        run_async(
+            partial(
+                click_queue.publish_payload,
+                {
+                    "event_id": event_id,
+                    "link_id": link.link_id,
+                    "ip_address": client_ip,
+                    "user_agent": request.headers.get("user-agent"),
+                    "clicked_at": now.isoformat(),
+                },
+                message_id=event_id,
             )
-        except QueueUnavailableError as exc:
-            logger.exception(
-                "Could not enqueue click event event_id=%s",
-                event_id,
-            )
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Click tracking is temporarily unavailable",
-            ) from exc
-    return RedirectResponse(destination_url, status_code=302)
+        )
+    return RedirectResponse(link.destination_url, status_code=302)

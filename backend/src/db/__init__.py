@@ -20,6 +20,7 @@ from .database import (
     WorkspaceMembership,
     engine,
     get_db,
+    get_redirect_db,
     worker_session,
 )
 
@@ -45,5 +46,6 @@ __all__ = [
     "WorkspaceMembership",
     "engine",
     "get_db",
+    "get_redirect_db",
     "worker_session",
 ]
