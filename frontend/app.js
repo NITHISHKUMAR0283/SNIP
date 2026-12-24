@@ -1,13 +1,13 @@
 const API_BASE = "http://127.0.0.1:8000";
 const accessTokenKey = "snip_access_token";
 
-let accessToken = sessionStorage.getItem(accessTokenKey);
+let accessToken = localStorage.getItem(accessTokenKey);
 let passwordChangeToken = null;
 let passwordResetToken = null;
 let passwordSetupToken = null;
 let passwordResetMode = "link";
 let passwordResetEmail = "";
-let currentEmail = sessionStorage.getItem("snip_user_email") || "";
+let currentEmail = localStorage.getItem("snip_user_email") || "";
 let users = [];
 let roles = [];
 let currentTenantId = null;
@@ -20,6 +20,7 @@ let selectedWorkspaceRole = null;
 let currentWorkspaceLinks = [];
 let sharedLinks = [];
 let trashedLinks = [];
+let workspaceReports = [];
 let activeDialogLinkId = null;
 let appView = "overview";
 
@@ -27,6 +28,12 @@ const byId = (id) => document.getElementById(id);
 const authLayout = byId("auth-layout");
 const appLayout = byId("app-layout");
 byId("google-login-button").href = `${API_BASE}/login/google`;
+
+window.addEventListener("storage", (event) => {
+  if (event.storageArea === localStorage && event.key === accessTokenKey) {
+    window.location.reload();
+  }
+});
 
 document.querySelectorAll("[data-current-year]").forEach((element) => {
   element.textContent = new Date().getFullYear();
@@ -192,7 +199,7 @@ byId("login-form").addEventListener("submit", async (event) => {
     });
 
     currentEmail = submittedEmail;
-    sessionStorage.setItem("snip_user_email", currentEmail);
+    localStorage.setItem("snip_user_email", currentEmail);
     if (response.requires_password_change) {
       passwordChangeToken = response.password_change_token;
       byId("new-password").value = "";
@@ -202,7 +209,7 @@ byId("login-form").addEventListener("submit", async (event) => {
     }
 
     accessToken = response.access_token;
-    sessionStorage.setItem(accessTokenKey, accessToken);
+    localStorage.setItem(accessTokenKey, accessToken);
     await showDashboard();
   } catch (error) {
     setMessage(message, error.message);
@@ -237,8 +244,8 @@ byId("password-change-form").addEventListener("submit", async (event) => {
     });
     passwordChangeToken = null;
     accessToken = response.access_token;
-    sessionStorage.setItem(accessTokenKey, accessToken);
-    sessionStorage.setItem("snip_user_email", currentEmail);
+    localStorage.setItem(accessTokenKey, accessToken);
+    localStorage.setItem("snip_user_email", currentEmail);
     await showDashboard();
   } catch (error) {
     setMessage(message, error.message);
@@ -419,7 +426,7 @@ async function showDashboard() {
     workspaceContext = await api("/workspaces/context", { token: accessToken });
     currentTenantId = workspaceContext.tenant_id;
     currentEmail = workspaceContext.email;
-    sessionStorage.setItem("snip_user_email", currentEmail);
+    localStorage.setItem("snip_user_email", currentEmail);
     workspaces = workspaceContext.workspaces;
     isAdmin = workspaceContext.company_role.toLowerCase() === "admin";
     if (isAdmin) {
@@ -488,6 +495,7 @@ function showAppView(name) {
     workspaces: ["workspace-view"],
     links: ["links-view"],
     analytics: ["analytics-view"],
+    reports: ["reports-view"],
     shared: ["shared-view"],
     trash: ["trash-view"],
   };
@@ -497,6 +505,7 @@ function showAppView(name) {
     "workspace-view",
     "links-view",
     "analytics-view",
+    "reports-view",
     "shared-view",
     "trash-view",
   ]) {
@@ -514,11 +523,13 @@ function showAppView(name) {
     workspaces: "Workspaces",
     links: "Links",
     analytics: "Analytics",
+    reports: "Reports",
     shared: "Shared with me",
     trash: "Trash",
   }[name] || "Overview";
   if (name === "links" && selectedWorkspaceId) loadWorkspaceData();
   if (name === "analytics" && selectedWorkspaceId) loadAnalytics();
+  if (name === "reports" && selectedWorkspaceId) loadReports();
   if (name === "trash" && selectedWorkspaceId) loadTrash();
   if (name === "shared") loadSharedLinks();
 }
@@ -555,6 +566,9 @@ byId("workspace-picker").addEventListener("change", async (event) => {
   }
   if (appView === "analytics") {
     await loadAnalytics();
+  }
+  if (appView === "reports") {
+    await loadReports();
   }
 });
 
@@ -622,6 +636,7 @@ async function loadWorkspaceData() {
     );
     byId("workspace-members-panel").hidden = true;
     byId("links-title").textContent = "Links";
+    document.querySelector('[data-app-view="reports"]').hidden = false;
     currentWorkspaceLinks = [];
     renderLinks();
     return;
@@ -633,6 +648,7 @@ async function loadWorkspaceData() {
   byId("create-link-form").hidden = workspace.role === "viewer";
   document.querySelector('[data-app-view="trash"]').hidden = workspace.role === "viewer";
   document.querySelector('[data-app-view="analytics"]').hidden = false;
+  document.querySelector('[data-app-view="reports"]').hidden = false;
   byId("show-edit-workspace").hidden = workspace.role !== "coordinator";
   byId("workspace-members-panel").hidden = false;
   byId("add-workspace-member-form").hidden = workspace.role !== "coordinator";
@@ -727,6 +743,174 @@ async function loadAnalytics() {
 }
 
 byId("analytics-period").addEventListener("change", loadAnalytics);
+
+function reportStorageKey() {
+  return `snip_reports_${encodeURIComponent((currentEmail || "unknown").toLowerCase())}`;
+}
+
+function readStoredReports() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(reportStorageKey()) || "[]");
+    return Array.isArray(saved) ? saved : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveStoredReports() {
+  localStorage.setItem(reportStorageKey(), JSON.stringify(workspaceReports));
+}
+
+function formatReportDate(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "Unknown" : date.toLocaleString();
+}
+
+function renderReports() {
+  const body = byId("report-rows");
+  body.replaceChildren();
+  const reports = workspaceReports.filter(
+    (report) => report.workspace_id === selectedWorkspaceId,
+  );
+  byId("reports-empty").hidden = reports.length > 0;
+  reports.forEach((report) => {
+    const row = document.createElement("tr");
+    const requested = document.createElement("td");
+    requested.textContent = formatReportDate(report.created_at);
+    const state = document.createElement("td");
+    const expired = new Date(report.expires_at).getTime() <= Date.now();
+    state.textContent = expired ? "Expired" : report.status;
+    const expiry = document.createElement("td");
+    expiry.textContent = formatReportDate(report.expires_at);
+    const actions = document.createElement("td");
+    if (expired) {
+      actions.textContent = "Generate a new report";
+    } else if (report.status === "ready") {
+      const download = document.createElement("button");
+      download.type = "button";
+      download.className = "row-action";
+      download.dataset.reportAction = "download";
+      download.dataset.reportId = report.report_id;
+      download.textContent = "Download CSV";
+      actions.append(download);
+    } else if (report.status === "failed") {
+      actions.textContent = "No download available";
+    } else {
+      const refresh = document.createElement("button");
+      refresh.type = "button";
+      refresh.className = "row-action";
+      refresh.dataset.reportAction = "refresh";
+      refresh.dataset.reportId = report.report_id;
+      refresh.textContent = "Check status";
+      actions.append(refresh);
+    }
+    row.append(requested, state, expiry, actions);
+    body.append(row);
+  });
+}
+
+async function loadReports() {
+  const isViewer = selectedWorkspaceRole === "viewer";
+  byId("reports-access-note").hidden = !isViewer;
+  byId("create-report-form").hidden = isViewer;
+  byId("report-rows").closest(".table-scroll").hidden = isViewer;
+  byId("reports-empty").hidden = isViewer;
+  workspaceReports = isViewer ? [] : readStoredReports();
+  byId("reports-title").textContent = `Reports · ${selectedWorkspace()?.name || "Workspace"}`;
+  if (!isViewer) renderReports();
+}
+
+byId("create-report-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!selectedWorkspaceId || selectedWorkspaceRole === "viewer") return;
+  const form = event.currentTarget;
+  const message = byId("report-message");
+  clearMessage(message);
+  setBusy(form, true, "Requesting report…");
+  try {
+    const report = await api("/reports", {
+      method: "POST",
+      token: accessToken,
+      body: JSON.stringify({
+        workspace_id: selectedWorkspaceId,
+        days: Number(byId("report-days").value),
+        expiry_value: Number(byId("report-expiry-value").value),
+        expiry_unit: byId("report-expiry-unit").value,
+        simulate_worker_failure: byId("report-simulate-failure").checked,
+      }),
+    });
+    workspaceReports = [
+      { ...report, workspace_id: selectedWorkspaceId },
+      ...readStoredReports().filter((item) => item.report_id !== report.report_id),
+    ];
+    saveStoredReports();
+    renderReports();
+    setMessage(
+      message,
+      report.status === "queued" && byId("report-simulate-failure").checked
+        ? "Failure drill queued. The worker will retry, then mark it failed and dead-letter the final message."
+        : "Report requested. Use Check status until it is ready to download.",
+      "success",
+    );
+  } catch (error) {
+    setMessage(message, error.message);
+  } finally {
+    setBusy(form, false);
+  }
+});
+
+function updateReportExpiryLimit() {
+  const value = byId("report-expiry-value");
+  const unit = byId("report-expiry-unit").value;
+  value.max = unit === "days" ? "7" : "604800";
+  value.step = "1";
+}
+
+byId("report-expiry-unit").addEventListener("change", updateReportExpiryLimit);
+updateReportExpiryLimit();
+
+byId("report-rows").addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-report-action]");
+  if (!button) return;
+  const report = workspaceReports.find((item) => item.report_id === button.dataset.reportId);
+  if (!report || report.workspace_id !== selectedWorkspaceId) return;
+  const message = byId("report-message");
+  clearMessage(message);
+  button.disabled = true;
+  try {
+    if (button.dataset.reportAction === "refresh") {
+      const current = await api(`/reports/${encodeURIComponent(report.report_id)}`, {
+        token: accessToken,
+      });
+      Object.assign(report, current);
+      saveStoredReports();
+      renderReports();
+      setMessage(message, `Report status: ${current.status}.`, "info");
+      return;
+    }
+    const response = await fetch(`${API_BASE}/reports/${encodeURIComponent(report.report_id)}/download`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null);
+      throw new Error(detailFromResponse(payload, `Download failed (${response.status}).`));
+    }
+    const result = await response.json();
+    const link = document.createElement("a");
+    link.href = result.download_url;
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.textContent = "Download CSV";
+    link.title = `Download link expires ${formatReportDate(result.expires_at)}`;
+    button.replaceWith(link);
+    report.expires_at = result.expires_at;
+    saveStoredReports();
+  } catch (error) {
+    setMessage(message, error.message);
+  } finally {
+    if (button.isConnected) button.disabled = false;
+  }
+});
 
 function renderWorkspaceMembers(members) {
   const body = byId("workspace-member-rows");
@@ -957,10 +1141,6 @@ function canManageLink(link) {
       && link.created_by_user_id === workspaceContext?.user_id);
 }
 
-function canAttemptLinkEdit() {
-  return selectedWorkspaceRole === "coordinator" || selectedWorkspaceRole === "member";
-}
-
 function renderLinks() {
   const body = byId("link-rows");
   body.replaceChildren();
@@ -1038,7 +1218,7 @@ function renderLinks() {
     const buttons = document.createElement("div");
     buttons.className = "row-actions";
     buttons.append(linkAction("Details", "details", link.link_id));
-    if (canAttemptLinkEdit()) {
+    if (canManageLink(link)) {
       buttons.append(linkAction("Edit", "edit", link.link_id));
     }
     if (canManageLink(link)) {
@@ -1066,28 +1246,64 @@ function renderLinks() {
 byId("link-search").addEventListener("input", renderLinks);
 byId("link-sort").addEventListener("change", renderLinks);
 
+function pendingLinkSubmissionKey(workspaceId) {
+  return `snip_pending_link_${workspaceId}`;
+}
+
+function getPendingLinkSubmission(workspaceId, body) {
+  const storageKey = pendingLinkSubmissionKey(workspaceId);
+  let pending = null;
+  try {
+    pending = JSON.parse(sessionStorage.getItem(storageKey) || "null");
+  } catch {
+    sessionStorage.removeItem(storageKey);
+  }
+
+  if (pending?.body === body && typeof pending.key === "string") {
+    return pending.key;
+  }
+
+  const key = crypto.randomUUID();
+  sessionStorage.setItem(storageKey, JSON.stringify({ key, body }));
+  return key;
+}
+
 byId("create-link-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const values = formValues(form);
+  const requestBody = JSON.stringify({
+    workspace_id: selectedWorkspaceId,
+    title: values.title.trim(),
+    destination_url: values.destination_url.trim(),
+    alias: values.alias.trim(),
+    rate_limit_requests: Number(values.rate_limit_requests),
+    rate_limit_window_seconds: Number(values.rate_limit_window_seconds),
+  });
+  const storageKey = pendingLinkSubmissionKey(selectedWorkspaceId);
+  const idempotencyKey = getPendingLinkSubmission(selectedWorkspaceId, requestBody);
+  setBusy(form, true, "Creating link…");
+  let created = false;
   try {
     await api("/links", {
       method: "POST",
       token: accessToken,
-      body: JSON.stringify({
-        workspace_id: selectedWorkspaceId,
-        title: values.title.trim(),
-        destination_url: values.destination_url.trim(),
-        alias: values.alias.trim(),
-        rate_limit_requests: Number(values.rate_limit_requests),
-        rate_limit_window_seconds: Number(values.rate_limit_window_seconds),
-      }),
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: requestBody,
     });
+    created = true;
+    const pending = JSON.parse(sessionStorage.getItem(storageKey) || "null");
+    if (pending?.key === idempotencyKey) sessionStorage.removeItem(storageKey);
     form.reset();
     await loadWorkspaceData();
     showDashboardMessage("Link created.");
   } catch (error) {
-    setMessage(byId("link-create-message"), error.message);
+    setMessage(
+      byId("link-create-message"),
+      created ? "Link created, but the list could not refresh. Reload the workspace." : error.message,
+    );
+  } finally {
+    setBusy(form, false);
   }
 });
 
@@ -1125,6 +1341,8 @@ function showQrDialog(link) {
 }
 
 async function showLinkDetails(link, editMode = false) {
+  const canManage = canManageLink(link);
+  if (editMode && !canManage) editMode = false;
   activeDialogLinkId = link.link_id;
   byId("link-dialog-title").textContent = link.title || "Link details";
   byId("link-detail-message").textContent = "";
@@ -1193,7 +1411,6 @@ async function showLinkDetails(link, editMode = false) {
     qrStatus.textContent = "QR code could not be loaded.";
   };
   qrImage.hidden = false;
-  const canManage = canManageLink(link);
   if (!canManage) {
     const editNotice = document.createElement("p");
     editNotice.className = "form-message info";
@@ -1202,7 +1419,7 @@ async function showLinkDetails(link, editMode = false) {
       : "Members can edit only links they created. Ask a workspace coordinator to edit this link.";
     content.append(editNotice);
   }
-  if (canAttemptLinkEdit() && !editMode) {
+  if (canManage && !editMode) {
     const edit = linkAction("Edit link", "edit", link.link_id);
     edit.addEventListener("click", () => {
       byId("link-edit-form").hidden = false;
@@ -1366,6 +1583,8 @@ byId("share-list").addEventListener("click", async (event) => {
 
 async function loadSharedLinks() {
   try {
+    const preferences = await api("/notifications/preferences", { token: accessToken });
+    byId("link-share-email-enabled").checked = preferences.link_share_email_enabled;
     sharedLinks = await api("/links/shared-with-me", { token: accessToken });
     const list = byId("shared-link-list");
     list.replaceChildren();
@@ -1405,6 +1624,30 @@ async function loadSharedLinks() {
     showDashboardMessage(error.message, "error");
   }
 }
+
+byId("link-share-email-enabled").addEventListener("change", async (event) => {
+  const toggle = event.currentTarget;
+  const message = byId("share-email-preference-message");
+  const requestedValue = toggle.checked;
+  toggle.disabled = true;
+  clearMessage(message);
+  try {
+    const saved = await api("/notifications/preferences", {
+      method: "PUT",
+      token: accessToken,
+      body: JSON.stringify({ link_share_email_enabled: requestedValue }),
+    });
+    toggle.checked = saved.link_share_email_enabled;
+    setMessage(message, saved.link_share_email_enabled
+      ? "Share email notifications are on."
+      : "Share email notifications are off. In-app notifications will still appear.", "success");
+  } catch (error) {
+    toggle.checked = !requestedValue;
+    setMessage(message, error.message, "error");
+  } finally {
+    toggle.disabled = false;
+  }
+});
 
 async function loadTrash() {
   if (!selectedWorkspaceId || selectedWorkspaceRole === "viewer") {
@@ -1770,8 +2013,8 @@ byId("dismiss-credential").addEventListener("click", () => {
 });
 
 function signOut() {
-  sessionStorage.removeItem(accessTokenKey);
-  sessionStorage.removeItem("snip_user_email");
+  localStorage.removeItem(accessTokenKey);
+  localStorage.removeItem("snip_user_email");
   accessToken = null;
   passwordChangeToken = null;
   passwordResetToken = null;
@@ -1846,8 +2089,8 @@ async function completeGoogleLogin() {
     });
     accessToken = response.access_token;
     currentEmail = response.email;
-    sessionStorage.setItem(accessTokenKey, accessToken);
-    sessionStorage.setItem("snip_user_email", currentEmail);
+    localStorage.setItem(accessTokenKey, accessToken);
+    localStorage.setItem("snip_user_email", currentEmail);
     await showDashboard();
   } catch (error) {
     setMessage(message, error.message);

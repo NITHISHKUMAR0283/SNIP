@@ -112,6 +112,92 @@ class LinkIdempotencyTests(unittest.TestCase):
         self.assertNotEqual(first["link_id"], after_expiry["link_id"])
         self.assertEqual(link_count, 2)
 
+    def test_same_key_is_scoped_to_the_creating_user(self) -> None:
+        engine = create_engine("sqlite://")
+        Base.metadata.create_all(
+            engine,
+            tables=[Link.__table__, LinkActivity.__table__],
+        )
+        test_session = sessionmaker(bind=engine, expire_on_commit=False)
+        workspace = SimpleNamespace(workspace_id=12)
+        membership = SimpleNamespace(role="member")
+        create_data = LinkCreate(
+            workspace_id=12,
+            title="Project",
+            destination_url="https://example.test",
+        )
+        with (
+            test_session() as db,
+            patch("src.features.links.router._get_workspace", return_value=workspace),
+            patch("src.features.links.router._get_membership", return_value=membership),
+        ):
+            acme_link = create_link(
+                create_data,
+                db=db,
+                current_user=SimpleNamespace(user_id=8, tenant_id=3),
+                idempotency_key="same-key",
+            )
+            beta_link = create_link(
+                create_data,
+                db=db,
+                current_user=SimpleNamespace(user_id=9, tenant_id=3),
+                idempotency_key="same-key",
+            )
+            link_count = db.scalar(select(func.count()).select_from(Link))
+
+        engine.dispose()
+        self.assertNotEqual(acme_link["link_id"], beta_link["link_id"])
+        self.assertEqual(link_count, 2)
+
+    def test_unique_constraint_race_returns_the_winning_link(self) -> None:
+        engine = create_engine("sqlite://")
+        Base.metadata.create_all(
+            engine,
+            tables=[Link.__table__, LinkActivity.__table__],
+        )
+        test_session = sessionmaker(bind=engine, expire_on_commit=False)
+        user = SimpleNamespace(user_id=8, tenant_id=3)
+        workspace = SimpleNamespace(workspace_id=12)
+        membership = SimpleNamespace(role="member")
+        create_data = LinkCreate(
+            workspace_id=12,
+            title="Project",
+            destination_url="https://example.test",
+        )
+        with (
+            test_session() as db,
+            patch("src.features.links.router._get_workspace", return_value=workspace),
+            patch("src.features.links.router._get_membership", return_value=membership),
+        ):
+            first = create_link(
+                create_data,
+                db=db,
+                current_user=user,
+                idempotency_key="race-key",
+            )
+            original_scalar = db.scalar
+            scalar_calls = 0
+
+            def miss_first_lookup(statement):
+                nonlocal scalar_calls
+                scalar_calls += 1
+                if scalar_calls == 1:
+                    return None
+                return original_scalar(statement)
+
+            with patch.object(db, "scalar", side_effect=miss_first_lookup):
+                replay = create_link(
+                    create_data,
+                    db=db,
+                    current_user=user,
+                    idempotency_key="race-key",
+                )
+            link_count = db.scalar(select(func.count()).select_from(Link))
+
+        engine.dispose()
+        self.assertEqual(first["link_id"], replay["link_id"])
+        self.assertEqual(link_count, 1)
+
     def test_api_replay_returns_same_link_and_different_key_creates_another(self) -> None:
         engine = create_engine(
             "sqlite://",

@@ -8,8 +8,8 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>Snip | Workspace access</title>
-    <link rel="stylesheet" href="./styles.css?v=20261218-2">
-    <script src="./app.js?v=20261218-5" defer></script>
+    <link rel="stylesheet" href="./styles.css?v=20261224-3">
+    <script src="./app.js?v=20261224-6" defer></script>
   </head>
   <body>
     <main class="auth-layout" id="auth-layout">
@@ -181,6 +181,7 @@
           <button type="button" class="nav-item" data-app-view="workspaces"><span aria-hidden="true">▣</span> Workspaces</button>
           <button type="button" class="nav-item" data-app-view="links"><span aria-hidden="true">↗</span> Links</button>
           <button type="button" class="nav-item" data-app-view="analytics"><span aria-hidden="true">▥</span> Analytics</button>
+          <button type="button" class="nav-item" data-app-view="reports" title="Reports"><span aria-hidden="true">⇩</span> Reports</button>
           <button type="button" class="nav-item" data-app-view="shared"><span aria-hidden="true">⇢</span> Shared with me</button>
           <button type="button" class="nav-item" data-app-view="trash"><span aria-hidden="true">▤</span> Trash</button>
         </nav>
@@ -390,8 +391,43 @@
             <p class="form-message" id="analytics-message" role="status" aria-live="polite"></p>
           </section>
 
+          <section class="panel reports-view" id="reports-view" hidden>
+            <div class="panel-heading people-heading">
+              <div><h2 id="reports-title">Workspace reports</h2><p>Generate a CSV of link details and visits. Choose how long its MinIO download link stays active.</p></div>
+            </div>
+            <p class="form-message info" id="reports-access-note" hidden>Reports are available to workspace Coordinators and Members. Ask a Coordinator to change your workspace role.</p>
+            <form class="report-create-form" id="create-report-form">
+              <label for="report-days">Report period</label>
+              <select id="report-days" name="days">
+                <option value="7">Last 7 days</option>
+                <option value="30" selected>Last 30 days</option>
+                <option value="90">Last 90 days</option>
+              </select>
+              <label for="report-expiry-value">Download link expiry</label>
+              <input id="report-expiry-value" name="expiry_value" type="number" min="1" max="7" step="1" value="7" required>
+              <label for="report-expiry-unit">Expiry unit</label>
+              <select id="report-expiry-unit" name="expiry_unit">
+                <option value="days" selected>Days</option>
+                <option value="seconds">Seconds</option>
+              </select>
+              <small>Maximum expiry is 7 days. The timer starts when the report is ready.</small>
+              <label class="report-failure-toggle" for="report-simulate-failure"><input id="report-simulate-failure" type="checkbox"> Simulate worker failure (test only)</label>
+              <button class="primary-button" type="submit">Generate CSV report</button>
+            </form>
+            <p class="form-message" id="report-message" role="status" aria-live="polite"></p>
+            <div class="table-scroll">
+              <table class="people-table">
+                <thead><tr><th>REQUESTED</th><th>STATUS</th><th>DOWNLOAD EXPIRES</th><th class="actions-heading">ACTIONS</th></tr></thead>
+                <tbody id="report-rows"></tbody>
+              </table>
+            </div>
+            <div class="empty-state" id="reports-empty"><span>⇩</span><strong>No reports yet</strong><p>Generate a report to download workspace link and visit data as CSV.</p></div>
+          </section>
+
           <section class="panel shared-view" id="shared-view" hidden>
             <div class="panel-heading people-heading"><div><h2>Shared with me</h2><p>Active links shared directly with your account.</p></div></div>
+            <label class="share-email-preference" for="link-share-email-enabled"><input id="link-share-email-enabled" type="checkbox" checked> Email me when a link is shared with me</label>
+            <p class="form-message" id="share-email-preference-message" role="status" aria-live="polite"></p>
             <div class="link-card-list" id="shared-link-list"></div>
             <div class="empty-state" id="shared-empty" hidden><span>⇢</span><strong>No shared links</strong><p>Links shared with you will appear here.</p></div>
           </section>

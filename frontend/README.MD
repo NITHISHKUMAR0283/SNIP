@@ -42,6 +42,10 @@ underscores. Deleted links can be restored from **Trash**.
 The links page shows click counts and recent activity to Coordinators and link
 owners, and provides CSV export to Coordinators and Members.
 
+Authentication is shared across tabs in the same browser profile. Signing in
+as another user or signing out in one tab reloads the other tabs to reflect the
+current session.
+
 Opening a link in Link Details provides a downloadable SVG QR code. The QR
 code encodes the shortened `/r/{alias}` URL. Set `PUBLIC_BACKEND_URL` or
 `BACKEND_BASE_URL` in the backend environment when the public API hostname
