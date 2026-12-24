@@ -88,6 +88,29 @@ short delay list is for local testing only. Set the simulation flag back to
 `false` after the drill. The simulation request is rejected by the API unless
 the flag is explicitly enabled.
 
+### Simulate retry failures in every worker
+
+For a local retry drill across the click, email, report, demo-task, and link
+expiry workers, set this in `backend/.env`:
+
+```dotenv
+WORKER_FAILURE_SIMULATION_ENABLED=true
+EMAIL_RETRY_DELAYS_SECONDS=1,2,3
+REPORT_RETRY_DELAYS_SECONDS=1,2,3
+TASK_RETRY_DELAYS_SECONDS=1,2,3
+LINK_EXPIRY_RETRY_DELAYS_SECONDS=1,2,3
+```
+
+Restart the workers after changing `.env`. Each worker will raise a simulated
+processing error inside its normal retry handler, so the job is scheduled on
+its retry queue and eventually reaches that worker's normal exhausted-retry
+behavior. This switch affects every worker, so turn it off and restart workers
+to let queued retries process successfully. The report-only frontend drill
+above remains available when only report failures are desired.
+Click retries retain their configured delay (10 seconds by default); their
+retry queue has a fixed name, so changing its TTL can conflict with a queue
+that RabbitMQ already declared.
+
 The buffering commands below are only for that Compose setup: they stop the
 click-writer container, inspect the broker container's queue, then restart the
 writer. They do not stop RabbitMQ:
@@ -196,12 +219,51 @@ function as the suggested starting point when tracing each behavior.
 |---|---|---|
 | AC14–AC16 | Redirect click events are queued durably and written idempotently, so a replay does not add duplicate click or visit records. | [`redirect_short_link()` and `_record_activity()`](src/features/links/router.py); [`_insert_click_once()` and `process_click_message()`](src/jobs/click_worker.py); queue name in [`click_queue.py`](src/integrations/click_queue.py) |
 | AC17–AC18 | Workspace reports are queued, generated as CSV, downloadable for seven days, and retried before a failed job reaches the DLQ. | [`create_report()`, `get_report()`, `download_report()`](src/features/reports/router.py); [`build_report_csv()` and `process_report_message()`](src/jobs/report_worker.py) |
-| AC19 | Sharing a link creates a deduplicated notification, audit event, and email job. Users can list and mark their own notifications as read. | [`share_link()`](src/features/links/router.py); [`record_share_event()`](src/features/links/events.py); [`list_notifications()` and `mark_notification_read()`](src/features/notifications/router.py) |
+| AC19 | Sharing a link creates a deduplicated notification and audit event, and queues email unless the Viewer disabled share emails. Users can manage their preference and access only their own notifications. | [`share_link()`](src/features/links/router.py); [`record_share_event()`](src/features/links/events.py); notification routes in [`notifications/router.py`](src/features/notifications/router.py) |
 | AC20 | Email delivery is asynchronous, records attempts, retries failures with delays, and sends exhausted jobs to the DLQ. Admins can inspect a job and retry it manually. | [`create_email_job()` and `publish_email_job()`](src/integrations/email_queue.py); [`process_email_message()` and `_record_email_failure()`](src/jobs/email_worker.py); [`get_email_job()` and `retry_email_job()`](src/features/email_jobs/router.py) |
 | AC21 | Password-reset OTP emails receive higher queue priority than regular emails. Queue priority is passed to RabbitMQ when messages are published. | [`request_password_reset()`](src/features/auth/login_router.py); [`TaskQueue.publish_payload()`](src/integrations/task_queue.py); queue/job setup in [`email_queue.py`](src/integrations/email_queue.py) |
 | AC22 | Moving a link to trash schedules delayed deletion. Restoring it invalidates the old expiry event; a periodic cleanup remains as a fallback. | [`move_link_to_trash()` and `restore_link()`](src/features/links/router.py); [`LINK_RETENTION_PERIOD` and `purge_expired_links()`](src/jobs/link_cleanup.py); [`process_link_expiry_message()` and `_purge_link()`](src/jobs/link_expiry_worker.py) |
 | AC23 | `POST /links` accepts an `Idempotency-Key`: matching retries return the existing link, while reuse with a different payload returns a conflict. | [`create_link()`](src/features/links/router.py); link fields and uniqueness constraint in [`database.py`](src/db/database.py) |
 | AC24 | The bounded local load test reports redirect p95 and sampled click-queue depth. The lab-report command combines those measurements with backend test outcomes. | [`run_level()` and `click_queue_depth()`](ac13_load_test.py); [`main()` and `_render_report()`](ac24_lab_report.py); [current lab report](AC24-module-4-lab-report.md) |
+
+## AC13 local load ramp
+
+The fixed four-rate benchmark defaults to 10, 100, 500, and 1,000 requests per
+second. It records p50/p95 latency, achieved request rate, PostgreSQL
+connections and lock waits sampled once per second, Redis counters, and click
+queue depth. It also records OS/Python/tool details, PostgreSQL version and
+`max_connections`, plus the app pool settings. Run it from the `backend`
+directory:
+
+```powershell
+python .\ac13_load_test.py --output .\ac13-results.json
+```
+
+For a one-IP/one-link contention run, use `--client-ips 1`; this is likely to
+hit the configured Redis rate limit and return 429 responses. The current app
+stores rate-limit counters in Redis, not a PostgreSQL `rate_limits` table, so
+the report marks `rate_limits_dead_tuples` unavailable and PostgreSQL row-lock
+waits are not expected from rate limiting. The script reports observed lock
+waits if other database work causes them. The rates are request rates, not
+simulated concurrent-user counts.
+
+The rolling Redis limiter does not reset at the minute boundary, so the old fixed-window 2x-at-the-edge expectation does not describe this implementation. The current runner does not schedule a precise boundary-aligned burst; T13.3 needs a separate timed scenario if that exact case must be recorded.
+
+To increase load until a non-302 response, request error, or optional p95
+threshold appears, run:
+
+```powershell
+python .\ac13_load_test.py --until-break --duration 10 --output .\ac13-until-break.json
+```
+
+The ramp doubles from 10 requests/second up to a 1,000 requests/second safety
+ceiling. Each level runs for the selected duration. Add `--max-p95-ms 500` to
+stop when p95 latency reaches 500 ms. `--client-ips` defaults to 254 to reduce
+expected Redis rate-limit responses during the ramp. `--record-clicks` remains
+opt-in because it adds click and activity data. Press Ctrl+C to stop early; the
+JSON file contains completed levels and the stop reason. Configure the
+PostgreSQL pool with `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, and
+`DB_POOL_TIMEOUT_SECONDS` in `.env`; defaults are 5, 10, and 30 seconds.
 
 ### Supporting files
 

@@ -14,6 +14,7 @@ from src.integrations.task_queue import (
     QueueUnavailableError,
     TaskQueue,
 )
+from src.jobs.failure_simulation import worker_failure_simulation_enabled
 
 logger = logging.getLogger(__name__)
 SIMULATED_WORK_SECONDS = 5
@@ -54,6 +55,8 @@ async def process_demo_task(message: AbstractIncomingMessage) -> None:
         return
 
     try:
+        if worker_failure_simulation_enabled():
+            raise RuntimeError("Simulated demo task worker failure")
         logger.info("Started simulated task task_id=%s", task_id)
         await asyncio.sleep(SIMULATED_WORK_SECONDS)
     except Exception as exc:

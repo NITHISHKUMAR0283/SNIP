@@ -1,42 +1,32 @@
 # AC13 Local Redirect Load Test
 
-**Run date:** 2026-12-18  
-**Target:** `http://127.0.0.1:8000/r/smalleer`  
-**Duration:** 60 seconds per level  
-**Load levels:** 10, 25, 50, and 100 requests/second
+**Run date (UTC):** 2026-12-24T06:57:28.300023+00:00
+**Target:** `http://127.0.0.1:8000/r/smalleer`
+**Mode:** fixed_rates
+**Duration per level:** 60 seconds
+**Stop reason:** Interrupted by user
 
-Run the test from PowerShell:
+## Reproducibility
 
-```powershell
-Set-Location C:\Users\USER\Desktop\alpha_300\SNIP\backend
-python .\ac13_load_test.py --url http://127.0.0.1:8000/r/smalleer --output .\ac13-results.json
-```
+- Machine: Windows-10-10.0.26300-SP0
+- CPU count: 12
+- Python: 3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]
+- Tool: ac13_load_test.py (Python urllib + ThreadPoolExecutor)
+- PostgreSQL: 17.10 (database `snip`)
+- PostgreSQL max_connections: 100
+- SQLAlchemy pool: size 5, max overflow 10, timeout 30 seconds
+- PostgreSQL metrics sampling interval: 1 second(s)
 
-By default, the script uses `X-Test-Run` to skip click/activity writes and
-simulates 200 client IPs to stay below the per-IP Redis rate limit.
+## Results
 
-> These measurements were collected before the limiter switched to a rolling
-> window. Rerun the script to refresh the benchmark for the current algorithm.
+| Target req/s | Observed req/s | Attempts | Statuses | p50 ms | p95 ms | PG connections max | PG active max | Lock waits max | Tuple/xid waits max | rate_limits dead tuples before → after |
+|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 10.00 | 600 | `{302: 600}` | 23.21 | 34.82 | 10 | 1 | 0 | 0 | None → None |
+| 100 | 100.00 | 6000 | `{302: 6000}` | 11.71 | 34.56 | 21 | 12 | 0 | 0 | None → None |
 
-## Current per-link rate limits
+## Interpretation
 
-Each link now has a configurable request limit and rolling-window duration. New
-links default to 300 requests per 60 seconds. The load script sends no bearer
-token, so it tests the target link's per-IP limit but not its authenticated
-per-user limit. At the highest test level, 200 simulated IPs generate about 30
-requests each per 60 seconds; use a target link with a per-IP limit of at least
-30 (the default is 300) when measuring throughput without intentional 429s.
-
-| Target req/s | Attempts | HTTP 302 | p50 latency | p95 latency | Redis EVAL calls |
-|---:|---:|---:|---:|---:|---:|
-| 10 | 601 | 601 | 19.18 ms | 30.81 ms | 601 |
-| 25 | 1,501 | 1,501 | 19.65 ms | 34.65 ms | 1,501 |
-| 50 | 3,001 | 3,001 | 20.01 ms | 29.97 ms | 3,001 |
-| 100 | 6,001 | 6,001 | 18.71 ms | 30.50 ms | 6,001 |
-
-No non-302 responses or request errors occurred in these runs. The failure
-point was **not reached at 100 requests/second**.
-
-The script reports HTTP latency/statuses and Redis command/EVAL deltas only; it
-does not query PostgreSQL. Redirect rate-limit counters are stored in Redis,
-and the PostgreSQL `rate_limits` table is absent.
+- Rate-limit counters are stored in Redis in this implementation.
+- `rate_limits` dead-tuple values are `None` when that PostgreSQL table is absent.
+- PostgreSQL lock waits are sampled observations and can miss waits shorter than the sampling interval.
+- `n_dead_tup` is PostgreSQL's estimate, not an exact tuple count.

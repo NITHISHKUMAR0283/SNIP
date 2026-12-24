@@ -21,6 +21,7 @@ from src.integrations.click_retry_queue import (
     click_retry_queue,
 )
 from src.integrations.task_queue import QueueUnavailableError, TaskQueue
+from src.jobs.failure_simulation import worker_failure_simulation_enabled
 
 logger = logging.getLogger(__name__)
 WORKER_CONCURRENCY = 10
@@ -109,6 +110,7 @@ def _persist_click_event(event: ClickEvent) -> None:
             LinkActivity(
                 link_id=event["link_id"],
                 action="visit",
+                event_id=event["event_id"],
                 created_at=event["clicked_at"],
             )
         )
@@ -132,6 +134,8 @@ async def process_click_message(message: AbstractIncomingMessage) -> None:
 
     async with message.process(requeue=True):
         try:
+            if worker_failure_simulation_enabled():
+                raise SQLAlchemyError("Simulated click worker failure")
             await asyncio.to_thread(_persist_click_event, event)
         except SQLAlchemyError as exc:
             logger.warning(

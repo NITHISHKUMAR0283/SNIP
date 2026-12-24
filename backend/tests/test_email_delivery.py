@@ -209,6 +209,49 @@ class EmailDeliveryTests(unittest.IsolatedAsyncioTestCase):
         finally:
             engine.dispose()
 
+    async def test_share_email_preference_off_keeps_in_app_notification(self):
+        engine, test_session = _session_factory()
+        event_id = str(uuid4())
+        with patch.dict(os.environ, {"JWT_SECRET": "test-key-for-email-encryption"}):
+            with test_session() as db:
+                link = Link(
+                    link_id=2,
+                    workspace_id=12,
+                    created_by_user_id=8,
+                    title="Project",
+                    destination_url="https://example.test",
+                    alias="project",
+                )
+                db.add(link)
+                db.add(
+                    LinkShare(
+                        event_id=event_id,
+                        link_id=2,
+                        viewer_user_id=11,
+                        shared_by_user_id=8,
+                    )
+                )
+                db.commit()
+                viewer = SimpleNamespace(
+                    user_id=11,
+                    email="viewer@example.test",
+                    link_share_email_enabled=False,
+                )
+                actor = SimpleNamespace(user_id=8, user_name="Coordinator")
+                email_job = record_share_event(db, link, viewer, actor, event_id)
+                db.commit()
+                notifications = db.scalars(
+                    select(Notification).where(Notification.event_id == event_id)
+                ).all()
+                jobs = db.scalars(
+                    select(EmailJob).where(EmailJob.dedupe_key == f"share:{event_id}")
+                ).all()
+        engine.dispose()
+
+        self.assertIsNone(email_job)
+        self.assertEqual(len(notifications), 1)
+        self.assertEqual(jobs, [])
+
     async def test_three_delayed_retries_then_failed_job_is_dead_lettered(self):
         engine, test_session = _session_factory()
         job_id = str(uuid4())

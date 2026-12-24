@@ -46,6 +46,8 @@ def record_share_event(
             message=f"{actor.user_name} shared a link with you",
         )
     )
+    if not getattr(viewer, "link_share_email_enabled", True):
+        return None
     return create_email_job(
         db,
         viewer.email,

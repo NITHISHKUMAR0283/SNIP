@@ -60,6 +60,56 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(publish.await_args.args[0]["report_id"], report.report_id)
         self.assertEqual(publish.await_args.args[0]["requested_by_user_id"], 8)
 
+    async def test_requested_expiry_is_saved_on_report(self):
+        db = FakeDatabase()
+        with (
+            patch(
+                "src.features.reports.router._get_workspace",
+                return_value=SimpleNamespace(workspace_id=14),
+            ),
+            patch(
+                "src.features.reports.router._get_membership",
+                return_value=SimpleNamespace(role="member"),
+            ),
+            patch(
+                "src.features.reports.router.report_queue.publish_payload",
+                new_callable=AsyncMock,
+            ),
+        ):
+            await create_report(
+                ReportCreate(workspace_id=14, days=30, expiry_value=3, expiry_unit="days"),
+                db=db,
+                current_user=SimpleNamespace(user_id=8, tenant_id=3),
+            )
+        report = db.added[0]
+        self.assertEqual(report.expires_at - report.created_at, timedelta(days=3))
+        self.assertEqual(report.expiry_seconds, 3 * 86400)
+
+    async def test_requested_expiry_can_be_set_in_seconds(self):
+        db = FakeDatabase()
+        with (
+            patch(
+                "src.features.reports.router._get_workspace",
+                return_value=SimpleNamespace(workspace_id=14),
+            ),
+            patch(
+                "src.features.reports.router._get_membership",
+                return_value=SimpleNamespace(role="member"),
+            ),
+            patch(
+                "src.features.reports.router.report_queue.publish_payload",
+                new_callable=AsyncMock,
+            ),
+        ):
+            await create_report(
+                ReportCreate(workspace_id=14, expiry_value=45, expiry_unit="seconds"),
+                db=db,
+                current_user=SimpleNamespace(user_id=8, tenant_id=3),
+            )
+        report = db.added[0]
+        self.assertEqual(report.expires_at - report.created_at, timedelta(seconds=45))
+        self.assertEqual(report.expiry_seconds, 45)
+
     async def test_worker_failure_simulation_requires_explicit_backend_flag(self):
         db = FakeDatabase()
         with (
@@ -176,13 +226,19 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 db.close()
 
-        with patch("src.jobs.report_worker.worker_session", test_worker_session):
+        with (
+            patch("src.jobs.report_worker.worker_session", test_worker_session),
+            patch("src.integrations.report_storage.upload_report_csv") as upload,
+        ):
             _generate_report("report-1", 8)
 
         with test_session() as db:
             report = db.get(Report, "report-1")
             self.assertEqual(report.status, "ready")
-            self.assertIn("project", report.content)
-            self.assertIn("https://example.test", report.content)
-            self.assertIn(",1\r\n", report.content)
+            self.assertEqual(
+                report.storage_object_name, "reports/14/report-1.csv"
+            )
+        self.assertIn("project", upload.call_args.args[1])
+        self.assertIn("https://example.test", upload.call_args.args[1])
+        self.assertIn(",1\r\n", upload.call_args.args[1])
         engine.dispose()

@@ -8,6 +8,7 @@ from sqlalchemy import (
     Text,
     CheckConstraint,
     UniqueConstraint,
+    Index,
     create_engine,
     text,
 )
@@ -33,9 +34,28 @@ if not SQLALCHEMY_DATABASE_URL:
         "DATABASE_URL must be configured in backend/.env or the environment"
     )
 
+DB_POOL_SIZE = int(os.getenv("DB_POOL_SIZE", "5"))
+DB_MAX_OVERFLOW = int(os.getenv("DB_MAX_OVERFLOW", "10"))
+DB_POOL_TIMEOUT_SECONDS = int(os.getenv("DB_POOL_TIMEOUT_SECONDS", "30"))
+if DB_POOL_SIZE < 1 or DB_MAX_OVERFLOW < 0 or DB_POOL_TIMEOUT_SECONDS < 1:
+    raise RuntimeError(
+        "DB_POOL_SIZE and DB_POOL_TIMEOUT_SECONDS must be positive; "
+        "DB_MAX_OVERFLOW cannot be negative"
+    )
+
 engine_options: dict[str, object] = {}
 if make_url(SQLALCHEMY_DATABASE_URL).get_backend_name() == "postgresql":
-    engine_options["connect_args"] = {"connect_timeout": 5}
+    engine_options.update(
+        {
+            "connect_args": {
+                "connect_timeout": 5,
+                "application_name": "snip-backend",
+            },
+            "pool_size": DB_POOL_SIZE,
+            "max_overflow": DB_MAX_OVERFLOW,
+            "pool_timeout": DB_POOL_TIMEOUT_SECONDS,
+        }
+    )
 
 engine = create_engine(
     SQLALCHEMY_DATABASE_URL,
@@ -157,6 +177,9 @@ class User(Base):
         nullable=False,
         default=False,
         server_default="false",
+    )
+    link_share_email_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
     )
     status: Mapped[str] = mapped_column(
         String(30),
@@ -334,6 +357,13 @@ class Link(Base):
             "rate_limit_window_seconds BETWEEN 1 AND 86400",
             name="ck_links_rate_limit_window_seconds",
         ),
+        Index("ix_links_workspace_created", "workspace_id", "created_at"),
+        Index(
+            "ix_links_active_workspace_created",
+            "workspace_id",
+            "created_at",
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
     )
 
     link_id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
@@ -413,7 +443,11 @@ class LinkActivity(Base):
 
 class Click(Base):
     __tablename__ = "clicks"
-    __table_args__ = (UniqueConstraint("event_id", name="uq_clicks_event_id"),)
+    __table_args__ = (
+        UniqueConstraint("event_id", name="uq_clicks_event_id"),
+        Index("ix_clicks_link_clicked_at", "link_id", "clicked_at"),
+        Index("ix_clicks_clicked_at_brin", "clicked_at", postgresql_using="brin"),
+    )
 
     click_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     event_id: Mapped[str] = mapped_column(String(36), nullable=False)
@@ -435,6 +469,13 @@ class Report(Base):
             name="ck_reports_status",
         ),
         CheckConstraint("days IN (7, 30, 90)", name="ck_reports_days"),
+        CheckConstraint("expiry_seconds > 0", name="ck_reports_expiry_positive"),
+        Index("ix_reports_workspace_created", "workspace_id", "created_at"),
+        Index(
+            "ix_reports_expiring",
+            "expires_at",
+            postgresql_where=text("status = 'ready'"),
+        ),
     )
 
     report_id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -447,10 +488,12 @@ class Report(Base):
         ForeignKey("users.user_id", ondelete="CASCADE"), nullable=False, index=True
     )
     days: Mapped[int] = mapped_column(Integer, nullable=False)
+    expiry_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=604800)
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default="queued", server_default="queued"
     )
     content: Mapped[str | None] = mapped_column(Text)
+    storage_object_name: Mapped[str | None] = mapped_column(String(512))
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -464,6 +507,12 @@ class Notification(Base):
     __tablename__ = "notifications"
     __table_args__ = (
         UniqueConstraint("event_id", name="uq_notifications_event_id"),
+        Index(
+            "ix_notifications_unread_user_created",
+            "user_id",
+            "created_at",
+            postgresql_where=text("read_at IS NULL"),
+        ),
     )
 
     notification_id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -494,6 +543,14 @@ class EmailJob(Base):
             name="ck_email_jobs_status",
         ),
         CheckConstraint("priority BETWEEN 0 AND 10", name="ck_email_jobs_priority"),
+        CheckConstraint("attempt_count >= 0", name="ck_email_jobs_attempts_nonnegative"),
+        CheckConstraint("retry_count >= 0", name="ck_email_jobs_retries_nonnegative"),
+        Index(
+            "ix_email_jobs_ready_queue",
+            "priority",
+            "created_at",
+            postgresql_where=text("status IN ('queued', 'retrying')"),
+        ),
     )
 
     job_id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -534,6 +591,7 @@ class EmailLog(Base):
             "attempt_number",
             name="uq_email_log_job_attempt",
         ),
+        CheckConstraint("attempt_number > 0", name="ck_email_log_attempt_positive"),
     )
 
     log_id: Mapped[int] = mapped_column(Integer, primary_key=True)

@@ -1,9 +1,8 @@
 import logging
 import os
-from datetime import datetime, timedelta, timezone
 from uuid import uuid4
-
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from datetime import datetime, timedelta, timezone
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -14,11 +13,10 @@ from src.integrations.report_queue import (
     report_queue,
 )
 from src.integrations.task_queue import QueueUnavailableError
-from .schemas import ReportCreate, ReportResponse
+from .schemas import ReportCreate, ReportDownloadResponse, ReportResponse
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/reports", tags=["reports"])
-REPORT_RETENTION = timedelta(days=7)
 REPORT_WORKER_FAILURE_SIMULATION_ENABLED = (
     os.getenv("REPORT_WORKER_FAILURE_SIMULATION_ENABLED", "false").casefold()
     == "true"
@@ -93,9 +91,12 @@ async def create_report(
         workspace_id=workspace.workspace_id,
         requested_by_user_id=current_user.user_id,
         days=data.days,
+        expiry_seconds=data.expiry_value * (86400 if data.expiry_unit == "days" else 1),
         status="queued",
         created_at=now,
-        expires_at=now + REPORT_RETENTION,
+        expires_at=now + timedelta(
+            seconds=data.expiry_value * (86400 if data.expiry_unit == "days" else 1)
+        ),
     )
     db.add(report)
     db.commit()
@@ -130,24 +131,64 @@ def get_report(
     return _report_response(report)
 
 
-@router.get("/{report_id}/download")
+@router.get("/{report_id}/download", response_model=ReportDownloadResponse)
 def download_report(
     report_id: str,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_curr_user),
-) -> Response:
+) -> ReportDownloadResponse:
     report = _get_accessible_report(db, report_id, current_user)
     if _is_expired(report.expires_at):
         raise HTTPException(status_code=410, detail="Report download has expired")
-    if report.status != "ready" or report.content is None:
+    if report.status != "ready" or (
+        report.storage_object_name is None and report.content is None
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Report is not ready for download",
         )
-    return Response(
-        content=report.content,
-        media_type="text/csv",
-        headers={
-            "Content-Disposition": f'attachment; filename="workspace-{report.workspace_id}-report.csv"'
-        },
+    from minio.error import S3Error
+    from src.integrations.report_storage import (
+        get_report_presign_client,
+        get_report_storage,
     )
+
+    if report.storage_object_name is None and report.content is not None:
+        from src.integrations.report_storage import upload_report_csv
+
+        report.storage_object_name = f"reports/{report.workspace_id}/{report.report_id}.csv"
+        try:
+            upload_report_csv(report.storage_object_name, report.content)
+            report.content = None
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            logger.exception("Could not migrate legacy report report_id=%s", report_id)
+            raise HTTPException(status_code=503, detail="Report storage is unavailable") from exc
+
+    seconds_remaining = int((report.expires_at - datetime.now(timezone.utc)).total_seconds())
+    if seconds_remaining <= 0:
+        raise HTTPException(status_code=410, detail="Report download has expired")
+    try:
+        storage_client, bucket_name = get_report_storage()
+        storage_client.stat_object(bucket_name, report.storage_object_name)
+        minio_client = get_report_presign_client()
+        url = minio_client.presigned_get_object(
+            bucket_name,
+            report.storage_object_name,
+            expires=timedelta(seconds=seconds_remaining),
+            response_headers={
+                "response-content-disposition": f'attachment; filename="workspace-{report.workspace_id}-report.csv"',
+                "response-content-type": "text/csv; charset=utf-8",
+            },
+        )
+    except S3Error as exc:
+        logger.exception("Report object is missing from MinIO report_id=%s", report_id)
+        raise HTTPException(
+            status_code=503,
+            detail="The report file is unavailable in MinIO. Generate the report again.",
+        ) from exc
+    except Exception as exc:
+        logger.exception("Could not create report download URL report_id=%s", report_id)
+        raise HTTPException(status_code=503, detail="Report storage is unavailable") from exc
+    return ReportDownloadResponse(download_url=url, expires_at=report.expires_at)

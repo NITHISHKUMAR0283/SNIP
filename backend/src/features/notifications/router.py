@@ -7,10 +7,37 @@ from sqlalchemy.orm import Session
 
 from src.db import Notification, User, get_db
 from src.features.auth.security import get_curr_user
-from .schemas import NotificationResponse
+from .schemas import (
+    NotificationPreferencesResponse,
+    NotificationPreferencesUpdate,
+    NotificationResponse,
+)
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 logger = logging.getLogger(__name__)
+
+
+@router.get("/preferences", response_model=NotificationPreferencesResponse)
+def get_notification_preferences(
+    current_user: User = Depends(get_curr_user),
+) -> NotificationPreferencesResponse:
+    return NotificationPreferencesResponse(
+        link_share_email_enabled=current_user.link_share_email_enabled
+    )
+
+
+@router.put("/preferences", response_model=NotificationPreferencesResponse)
+def update_notification_preferences(
+    data: NotificationPreferencesUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_curr_user),
+) -> NotificationPreferencesResponse:
+    current_user.link_share_email_enabled = data.link_share_email_enabled
+    db.commit()
+    db.refresh(current_user)
+    return NotificationPreferencesResponse(
+        link_share_email_enabled=current_user.link_share_email_enabled
+    )
 
 
 @router.get("", response_model=list[NotificationResponse])

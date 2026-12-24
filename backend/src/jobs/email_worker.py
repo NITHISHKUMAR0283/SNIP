@@ -21,6 +21,7 @@ from src.integrations.email_queue import (
     email_retry_queues,
 )
 from src.integrations.task_queue import QueueUnavailableError, TaskQueue
+from src.jobs.failure_simulation import worker_failure_simulation_enabled
 
 logger = logging.getLogger(__name__)
 QUEUE_RETRY_SECONDS = 5
@@ -151,6 +152,8 @@ async def process_email_message(message: AbstractIncomingMessage) -> None:
         return
 
     try:
+        if worker_failure_simulation_enabled():
+            raise EmailDeliveryError("Simulated email worker failure")
         await asyncio.to_thread(
             send_email_message,
             attempt["recipient"],

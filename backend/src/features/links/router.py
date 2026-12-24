@@ -76,6 +76,7 @@ from src.integrations.task_queue import QueueUnavailableError
 router = APIRouter(tags=["links"])
 logger = logging.getLogger(__name__)
 ALIAS_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,50}$")
+IDEMPOTENCY_KEY_TTL = timedelta(hours=24)
 REDIRECT_LIMIT_PER_MINUTE = 300
 REDIRECT_WINDOW_SECONDS = 60
 REDIRECT_LINK_CACHE_CAPACITY = 1000
@@ -477,10 +478,19 @@ def create_link(
             )
         )
         if existing is not None:
+            created_at = existing.created_at
+            if created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=timezone.utc)
+            if datetime.now(timezone.utc) - created_at >= IDEMPOTENCY_KEY_TTL:
+                existing.idempotency_key = None
+                existing.idempotency_hash = None
+                db.commit()
+                existing = None
+        if existing is not None:
             if existing.idempotency_hash != request_hash:
                 raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="Idempotency-Key was already used for a different request",
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Idempotency-Key reused with a different request",
                 )
             return _link_response(db, existing)
     else:
@@ -516,8 +526,8 @@ def create_link(
             if existing is not None:
                 if existing.idempotency_hash != request_hash:
                     raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail="Idempotency-Key was already used for a different request",
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail="Idempotency-Key reused with a different request",
                     ) from exc
                 return _link_response(db, existing)
         raise HTTPException(status_code=409, detail="Alias is already in use") from exc

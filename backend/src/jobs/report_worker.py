@@ -16,6 +16,7 @@ from src.integrations.report_queue import (
     report_retry_queues,
 )
 from src.integrations.task_queue import QueueUnavailableError, TaskQueue
+from src.jobs.failure_simulation import worker_failure_simulation_enabled
 
 logger = logging.getLogger(__name__)
 QUEUE_RETRY_SECONDS = 5
@@ -102,8 +103,15 @@ def _generate_report(report_id: str, requested_by_user_id: int) -> None:
         report = db.get(Report, report_id)
         if report is None:
             raise ValueError(f"Report {report_id} was deleted while building")
-        report.content = content
+        from src.integrations.report_storage import upload_report_csv
+
+        object_name = f"reports/{report.workspace_id}/{report.report_id}.csv"
+        upload_report_csv(object_name, content)
+        report.storage_object_name = object_name
         report.status = "ready"
+        report.expires_at = datetime.now(timezone.utc) + timedelta(
+            seconds=report.expiry_seconds
+        )
         report.error = None
         db.commit()
 
@@ -173,7 +181,7 @@ async def process_report_message(
         return
 
     try:
-        if simulate_worker_failure:
+        if simulate_worker_failure or worker_failure_simulation_enabled():
             raise RuntimeError("Simulated report worker failure")
         await asyncio.to_thread(_generate_report, report_id, requested_by_user_id)
     except Exception as exc:

@@ -84,7 +84,7 @@ class ClickWorkerTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-    async def test_replayed_click_event_creates_one_click_and_activity(self) -> None:
+    async def test_5000_duplicate_click_messages_create_one_click_and_activity(self) -> None:
         engine = create_engine(
             "sqlite://",
             connect_args={"check_same_thread": False},
@@ -104,23 +104,20 @@ class ClickWorkerTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 db.close()
 
-        event_id = str(uuid4())
         body = json.dumps(
             {
-                "event_id": event_id,
+                "event_id": str(uuid4()),
                 "link_id": 1,
                 "ip_address": "192.0.2.1",
                 "user_agent": "test-client",
                 "clicked_at": datetime.now(timezone.utc).isoformat(),
             }
         ).encode("utf-8")
-        first = FakeMessage(body)
-        replay = FakeMessage(body)
+        queued_messages = [FakeMessage(body) for _ in range(5000)]
 
         with patch("src.jobs.click_worker.worker_session", test_worker_session):
-            await process_click_message(first)
-            for _ in range(5000):
-                await process_click_message(replay)
+            for message in queued_messages:
+                await process_click_message(message)
 
         with test_session() as db:
             click_count = db.scalar(select(func.count()).select_from(Click))
@@ -131,8 +128,7 @@ class ClickWorkerTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(click_count, 1)
         self.assertEqual(activity_count, 1)
-        self.assertTrue(first.acked)
-        self.assertTrue(replay.acked)
+        self.assertTrue(all(message.acked for message in queued_messages))
 
     async def test_database_failure_requeues_click_without_acknowledging(self) -> None:
         @contextmanager

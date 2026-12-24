@@ -16,6 +16,7 @@ from src.integrations.link_expiry_queue import (
     link_expiry_retry_queues,
 )
 from src.integrations.task_queue import QueueUnavailableError, TaskQueue
+from src.jobs.failure_simulation import worker_failure_simulation_enabled
 from src.jobs.link_cleanup import purge_expired_link_event
 
 logger = logging.getLogger(__name__)
@@ -105,6 +106,8 @@ async def process_link_expiry_message(
         return
 
     try:
+        if worker_failure_simulation_enabled():
+            raise RuntimeError("Simulated link expiry worker failure")
         removed = await asyncio.to_thread(_purge_link, event)
     except Exception as exc:
         if previous_attempts > len(LINK_EXPIRY_RETRY_DELAYS_SECONDS):

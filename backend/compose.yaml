@@ -21,6 +21,9 @@ services:
     command: ["python", "-m", "src.jobs.click_worker"]
     environment:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL for the click and report workers}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+      DB_POOL_TIMEOUT_SECONDS: ${DB_POOL_TIMEOUT_SECONDS:-30}
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
     depends_on:
       rabbitmq:
@@ -32,6 +35,9 @@ services:
     command: ["python", "-m", "src.jobs.report_worker"]
     environment:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL for the click and report workers}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+      DB_POOL_TIMEOUT_SECONDS: ${DB_POOL_TIMEOUT_SECONDS:-30}
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
       REPORT_WORKER_FAILURE_SIMULATION_ENABLED: ${REPORT_WORKER_FAILURE_SIMULATION_ENABLED:-false}
       REPORT_RETRY_DELAYS_SECONDS: ${REPORT_RETRY_DELAYS_SECONDS:-10,60,600}
@@ -45,6 +51,9 @@ services:
     command: ["python", "-m", "src.jobs.task_worker"]
     environment:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL for all workers}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+      DB_POOL_TIMEOUT_SECONDS: ${DB_POOL_TIMEOUT_SECONDS:-30}
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
       TASK_RETRY_DELAYS_SECONDS: ${TASK_RETRY_DELAYS_SECONDS:-10,60,600}
     depends_on:
@@ -57,6 +66,9 @@ services:
     command: ["python", "-m", "src.jobs.email_worker"]
     environment:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL for all workers}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+      DB_POOL_TIMEOUT_SECONDS: ${DB_POOL_TIMEOUT_SECONDS:-30}
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET to encrypt queued email bodies}
       EMAIL_ENCRYPTION_KEY: ${EMAIL_ENCRYPTION_KEY:-}
@@ -77,6 +89,9 @@ services:
     command: ["python", "-m", "src.jobs.link_expiry_worker"]
     environment:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL for all workers}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+      DB_POOL_TIMEOUT_SECONDS: ${DB_POOL_TIMEOUT_SECONDS:-30}
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
       LINK_RETENTION_SECONDS: ${LINK_RETENTION_SECONDS:-2592000}
       LINK_EXPIRY_RETRY_DELAYS_SECONDS: ${LINK_EXPIRY_RETRY_DELAYS_SECONDS:-10,60,600}
