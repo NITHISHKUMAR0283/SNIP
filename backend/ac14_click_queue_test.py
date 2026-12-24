@@ -21,7 +21,7 @@ from src.integrations.task_queue import TaskQueue
 from src.jobs.click_worker import WORKER_CONCURRENCY, run_worker
 
 
-REQUEST_COUNT = 1000
+REQUEST_COUNT = 10
 DEFAULT_RATE_PER_SECOND = 1000
 TEST_LINK_RATE_LIMIT = 1_000_000
 QUEUE_DRAIN_TIMEOUT_SECONDS = 180

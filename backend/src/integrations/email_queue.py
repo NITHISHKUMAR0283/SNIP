@@ -13,6 +13,8 @@ from src.integrations.task_queue import TaskQueue
 
 EMAIL_QUEUE_NAME = os.getenv("EMAIL_QUEUE_NAME", "email.send")
 EMAIL_DLQ_NAME = os.getenv("EMAIL_DLQ_NAME", "email.dlq")
+EMAIL_MAX_PRIORITY = 10
+EMAIL_HIGH_PRIORITY = 9
 
 
 def _retry_delays() -> tuple[int, int, int]:
@@ -32,7 +34,8 @@ EMAIL_RETRY_DELAYS_SECONDS = _retry_delays()
 email_queue = TaskQueue.from_environment(
     queue_name=EMAIL_QUEUE_NAME,
     dead_letter_queue=EMAIL_DLQ_NAME,
-    queue_arguments={"x-max-priority": 10},
+    queue_arguments={"x-max-priority": EMAIL_MAX_PRIORITY},
+    dead_letter_queue_arguments={"x-max-priority": EMAIL_MAX_PRIORITY},
 )
 email_retry_queues = {
     attempt: TaskQueue.from_environment(
@@ -41,6 +44,7 @@ email_retry_queues = {
             "x-message-ttl": delay * 1000,
             "x-dead-letter-exchange": "",
             "x-dead-letter-routing-key": EMAIL_QUEUE_NAME,
+            "x-max-priority": EMAIL_MAX_PRIORITY,
         },
     )
     for attempt, delay in enumerate(EMAIL_RETRY_DELAYS_SECONDS, start=1)

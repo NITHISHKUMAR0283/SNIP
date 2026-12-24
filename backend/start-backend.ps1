@@ -165,6 +165,10 @@ $services = @(
         Arguments = @("-m", "src.jobs.report_worker")
     },
     [pscustomobject]@{
+        Name = "Task worker"
+        Arguments = @("-m", "src.jobs.task_worker")
+    },
+    [pscustomobject]@{
         Name = "Email worker"
         Arguments = @("-m", "src.jobs.email_worker")
     },

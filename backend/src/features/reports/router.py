@@ -10,17 +10,18 @@ from sqlalchemy.orm import Session
 from src.db import Report, User, Workspace, get_db
 from src.features.auth.security import get_curr_user
 from src.features.workspaces.router import _get_membership, _get_workspace
-from src.integrations.task_queue import QueueUnavailableError, TaskQueue
+from src.integrations.report_queue import (
+    report_queue,
+)
+from src.integrations.task_queue import QueueUnavailableError
 from .schemas import ReportCreate, ReportResponse
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/reports", tags=["reports"])
 REPORT_RETENTION = timedelta(days=7)
-REPORT_QUEUE_NAME = os.getenv("REPORT_QUEUE_NAME", "reports.build")
-REPORT_DLQ_NAME = os.getenv("REPORT_DLQ_NAME", "reports.build.dlq")
-report_queue = TaskQueue.from_environment(
-    queue_name=REPORT_QUEUE_NAME,
-    dead_letter_queue=REPORT_DLQ_NAME,
+REPORT_WORKER_FAILURE_SIMULATION_ENABLED = (
+    os.getenv("REPORT_WORKER_FAILURE_SIMULATION_ENABLED", "false").casefold()
+    == "true"
 )
 
 
@@ -80,6 +81,11 @@ async def create_report(
             status_code=403,
             detail="Viewers cannot create workspace reports",
         )
+    if data.simulate_worker_failure and not REPORT_WORKER_FAILURE_SIMULATION_ENABLED:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Report worker failure simulation is disabled",
+        )
     now = datetime.now(timezone.utc)
     report_id = str(uuid4())
     report = Report(
@@ -98,6 +104,7 @@ async def create_report(
             {
                 "report_id": report_id,
                 "requested_by_user_id": current_user.user_id,
+                "simulate_worker_failure": data.simulate_worker_failure,
             },
             message_id=report_id,
         )

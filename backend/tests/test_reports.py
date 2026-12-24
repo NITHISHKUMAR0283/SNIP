@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from fastapi import HTTPException
 
 from src.db import Base, Link, LinkActivity, Report
 from src.features.reports.router import create_report
@@ -58,6 +59,73 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(db.commits, 1)
         self.assertEqual(publish.await_args.args[0]["report_id"], report.report_id)
         self.assertEqual(publish.await_args.args[0]["requested_by_user_id"], 8)
+
+    async def test_worker_failure_simulation_requires_explicit_backend_flag(self):
+        db = FakeDatabase()
+        with (
+            patch(
+                "src.features.reports.router._get_workspace",
+                return_value=SimpleNamespace(workspace_id=14),
+            ),
+            patch(
+                "src.features.reports.router._get_membership",
+                return_value=SimpleNamespace(role="member"),
+            ),
+            patch(
+                "src.features.reports.router.REPORT_WORKER_FAILURE_SIMULATION_ENABLED",
+                False,
+            ),
+            patch(
+                "src.features.reports.router.report_queue.publish_payload",
+                new_callable=AsyncMock,
+            ) as publish,
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                await create_report(
+                    ReportCreate(
+                        workspace_id=14,
+                        days=7,
+                        simulate_worker_failure=True,
+                    ),
+                    db=db,
+                    current_user=SimpleNamespace(user_id=8, tenant_id=3),
+                )
+
+        self.assertEqual(raised.exception.status_code, 403)
+        self.assertEqual(db.added, [])
+        publish.assert_not_awaited()
+
+    async def test_enabled_worker_failure_simulation_is_published_on_report_job(self):
+        db = FakeDatabase()
+        with (
+            patch(
+                "src.features.reports.router._get_workspace",
+                return_value=SimpleNamespace(workspace_id=14),
+            ),
+            patch(
+                "src.features.reports.router._get_membership",
+                return_value=SimpleNamespace(role="member"),
+            ),
+            patch(
+                "src.features.reports.router.REPORT_WORKER_FAILURE_SIMULATION_ENABLED",
+                True,
+            ),
+            patch(
+                "src.features.reports.router.report_queue.publish_payload",
+                new_callable=AsyncMock,
+            ) as publish,
+        ):
+            await create_report(
+                ReportCreate(
+                    workspace_id=14,
+                    days=7,
+                    simulate_worker_failure=True,
+                ),
+                db=db,
+                current_user=SimpleNamespace(user_id=8, tenant_id=3),
+            )
+
+        self.assertTrue(publish.await_args.args[0]["simulate_worker_failure"])
 
     def test_worker_transitions_report_to_ready_and_builds_workspace_csv(self):
         engine = create_engine("sqlite://")

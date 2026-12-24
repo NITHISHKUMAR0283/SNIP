@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 class ReportCreate(BaseModel):
     workspace_id: int = Field(gt=0)
     days: Literal[7, 30, 90] = 30
+    simulate_worker_failure: bool = False
 
 
 class ReportResponse(BaseModel):

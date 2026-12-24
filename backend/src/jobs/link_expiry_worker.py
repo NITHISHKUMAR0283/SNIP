@@ -1,19 +1,25 @@
 import asyncio
 import json
 import logging
-import os
 from datetime import datetime
 from typing import TypedDict
 
 from aio_pika.abc import AbstractIncomingMessage
 
 from src.db import SessionLocal
+from src.integrations.link_expiry_queue import (
+    LINK_EXPIRY_DLQ_NAME,
+    LINK_EXPIRY_QUEUE_NAME,
+    LINK_EXPIRY_RETRY_DELAYS_SECONDS,
+    link_expiry_dlq_queue,
+    link_expiry_dlq_queue,
+    link_expiry_retry_queues,
+)
 from src.integrations.task_queue import QueueUnavailableError, TaskQueue
 from src.jobs.link_cleanup import purge_expired_link_event
 
 logger = logging.getLogger(__name__)
 QUEUE_RETRY_SECONDS = 5
-LINK_EXPIRY_QUEUE_NAME = os.getenv("LINK_EXPIRY_QUEUE_NAME", "links.expiry")
 
 
 class LinkExpiryEvent(TypedDict):
@@ -57,18 +63,124 @@ async def process_link_expiry_message(
             message.message_id,
             type(exc).__name__,
         )
-        await message.reject(requeue=False)
+        try:
+            await link_expiry_dlq_queue.publish_payload(
+                {
+                    "raw_body": message.body.decode("utf-8", errors="replace"),
+                    "error": type(exc).__name__,
+                },
+                message_id=message.message_id,
+                headers={"x-last-error": type(exc).__name__},
+            )
+        except QueueUnavailableError:
+            logger.exception("Could not dead-letter malformed link expiry message")
+            await message.reject(requeue=True)
+            return
+        await message.ack()
         return
 
-    async with message.process(requeue=True):
+    try:
+        previous_attempts = int((message.headers or {}).get("x-attempt", 1))
+        if not 1 <= previous_attempts <= len(LINK_EXPIRY_RETRY_DELAYS_SECONDS) + 1:
+            raise ValueError("x-attempt is outside the configured retry range")
+    except (TypeError, ValueError):
+        logger.warning(
+            "Rejecting invalid link expiry retry header message_id=%s",
+            message.message_id,
+        )
+        try:
+            await link_expiry_dlq_queue.publish_payload(
+                {
+                    "raw_body": message.body.decode("utf-8", errors="replace"),
+                    "error": "InvalidRetryHeader",
+                },
+                message_id=message.message_id,
+                headers={"x-last-error": "InvalidRetryHeader"},
+            )
+        except QueueUnavailableError:
+            logger.exception("Could not dead-letter invalid link expiry retry header")
+            await message.reject(requeue=True)
+            return
+        await message.ack()
+        return
+
+    try:
         removed = await asyncio.to_thread(_purge_link, event)
-        if removed:
-            logger.info("Purged expired trashed link_id=%s", event["link_id"])
+    except Exception as exc:
+        if previous_attempts > len(LINK_EXPIRY_RETRY_DELAYS_SECONDS):
+            logger.error(
+                "Link expiry exhausted retries link_id=%s attempts=%s",
+                event["link_id"],
+                previous_attempts,
+                exc_info=True,
+            )
+            try:
+                await link_expiry_dlq_queue.publish_payload(
+                    {
+                        "link_id": event["link_id"],
+                        "deleted_at": event["deleted_at"].isoformat(),
+                    },
+                    message_id=message.message_id,
+                    headers={
+                        "x-attempt": previous_attempts,
+                        "x-last-error": type(exc).__name__,
+                    },
+                )
+            except QueueUnavailableError:
+                logger.exception(
+                    "Could not dead-letter link expiry link_id=%s; requeueing",
+                    event["link_id"],
+                )
+                await message.reject(requeue=True)
+                return
+            await message.ack()
+            logger.error(
+                "Link expiry sent to %s link_id=%s",
+                LINK_EXPIRY_DLQ_NAME,
+                event["link_id"],
+            )
+            return
+        retry_queue = link_expiry_retry_queues[previous_attempts]
+        try:
+            await retry_queue.publish_payload(
+                {
+                    "link_id": event["link_id"],
+                    "deleted_at": event["deleted_at"].isoformat(),
+                },
+                message_id=message.message_id,
+                headers={
+                    "x-attempt": previous_attempts + 1,
+                    "x-last-error": type(exc).__name__,
+                },
+            )
+        except QueueUnavailableError:
+            logger.exception(
+                "Could not schedule link expiry retry link_id=%s; requeueing",
+                event["link_id"],
+            )
+            await message.reject(requeue=True)
+            return
+        logger.warning(
+            "Scheduled link expiry retry link_id=%s attempt=%s delay_seconds=%s error=%s",
+            event["link_id"],
+            previous_attempts + 1,
+            LINK_EXPIRY_RETRY_DELAYS_SECONDS[previous_attempts - 1],
+            type(exc).__name__,
+        )
+        await message.ack()
+        return
+    if removed:
+        logger.info("Purged expired trashed link_id=%s", event["link_id"])
+    await message.ack()
 
 
 async def run_worker(queue: TaskQueue) -> None:
     while True:
         try:
+            await asyncio.gather(
+                link_expiry_dlq_queue.connect(),
+                *(retry_queue.connect() for retry_queue in link_expiry_retry_queues.values())
+            )
             await queue.consume(process_link_expiry_message)
             logger.info("Link expiry worker is listening")
             await asyncio.Future()
@@ -87,14 +199,15 @@ async def main() -> None:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    queue = TaskQueue.from_environment(
-        prefetch_count=1,
-        queue_name=LINK_EXPIRY_QUEUE_NAME,
-    )
+    from src.integrations.link_expiry_queue import link_expiry_queue
+
+    queue = link_expiry_queue
     try:
         await run_worker(queue)
     finally:
-        await queue.close()
+        from src.integrations.link_expiry_queue import close_link_expiry_queues
+
+        await close_link_expiry_queues()
 
 
 if __name__ == "__main__":

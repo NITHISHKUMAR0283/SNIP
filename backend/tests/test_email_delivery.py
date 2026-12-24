@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import unittest
@@ -25,7 +26,7 @@ from src.integrations.email_queue import (
     email_queue,
     email_retry_queues,
 )
-from src.jobs.email_worker import process_email_message
+from src.jobs.email_worker import process_email_message, run_worker
 
 
 class FakeMessage:
@@ -62,13 +63,37 @@ def _session_factory():
 
 
 class EmailDeliveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_worker_declares_retry_queues_before_consuming(self):
+        retry_queues = {
+            attempt: SimpleNamespace(connect=AsyncMock())
+            for attempt in (1, 2, 3)
+        }
+        queue = SimpleNamespace(
+            consume=AsyncMock(side_effect=asyncio.CancelledError())
+        )
+        with patch("src.jobs.email_worker.email_retry_queues", retry_queues):
+            with self.assertRaises(asyncio.CancelledError):
+                await run_worker(queue)
+
+        for retry_queue in retry_queues.values():
+            retry_queue.connect.assert_awaited_once()
+        queue.consume.assert_awaited_once()
+
     async def test_email_queue_uses_priority_and_configured_retry_delays(self):
         self.assertEqual(EMAIL_RETRY_DELAYS_SECONDS, (10, 60, 600))
         self.assertEqual(email_queue._queue_arguments["x-max-priority"], 10)
+        self.assertEqual(
+            email_queue._dead_letter_queue_arguments["x-max-priority"],
+            10,
+        )
         for attempt, delay in enumerate(EMAIL_RETRY_DELAYS_SECONDS, start=1):
             self.assertEqual(
                 email_retry_queues[attempt]._queue_arguments["x-message-ttl"],
                 delay * 1000,
+            )
+            self.assertEqual(
+                email_retry_queues[attempt]._queue_arguments["x-max-priority"],
+                10,
             )
 
     async def test_duplicate_share_event_creates_one_notification_audit_and_email(self):
@@ -194,7 +219,7 @@ class EmailDeliveryTests(unittest.IsolatedAsyncioTestCase):
                     recipient="invite@example.test",
                     subject="Invitation",
                     body="Set up your account",
-                    priority=5,
+                    priority=9,
                 )
             )
             db.commit()
@@ -236,6 +261,11 @@ class EmailDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(messages[-1].requeue, False)
         for attempt in (1, 2, 3):
             retry_queues[attempt].publish_payload.assert_awaited_once()
+            self.assertEqual(
+                retry_queues[attempt]
+                .publish_payload.await_args.kwargs["priority"],
+                9,
+            )
 
 
 def _worker_session(test_session):

@@ -25,6 +25,7 @@ class TaskQueue:
         prefetch_count: int = 1,
         dead_letter_queue: str | None = None,
         queue_arguments: Mapping[str, Any] | None = None,
+        dead_letter_queue_arguments: Mapping[str, Any] | None = None,
     ) -> None:
         if prefetch_count < 1:
             raise ValueError("prefetch_count must be at least one")
@@ -33,6 +34,9 @@ class TaskQueue:
         self._prefetch_count = prefetch_count
         self._dead_letter_queue = dead_letter_queue
         self._queue_arguments = dict(queue_arguments or {})
+        self._dead_letter_queue_arguments = dict(
+            dead_letter_queue_arguments or {}
+        )
         self._connection: AbstractRobustConnection | None = None
         self._channel: aio_pika.abc.AbstractRobustChannel | None = None
         self._queue: AbstractRobustQueue | None = None
@@ -45,6 +49,7 @@ class TaskQueue:
         queue_name: str | None = None,
         dead_letter_queue: str | None = None,
         queue_arguments: Mapping[str, Any] | None = None,
+        dead_letter_queue_arguments: Mapping[str, Any] | None = None,
     ) -> "TaskQueue":
         return cls(
             url=os.getenv("RABBITMQ_URL", "amqp://guest:guest@localhost:5672/"),
@@ -52,6 +57,7 @@ class TaskQueue:
             prefetch_count=prefetch_count,
             dead_letter_queue=dead_letter_queue,
             queue_arguments=queue_arguments,
+            dead_letter_queue_arguments=dead_letter_queue_arguments,
         )
 
     async def connect(self) -> None:
@@ -77,6 +83,7 @@ class TaskQueue:
                     await channel.declare_queue(
                         self._dead_letter_queue,
                         durable=True,
+                        arguments=self._dead_letter_queue_arguments or None,
                     )
                 queue = await channel.declare_queue(
                     self._queue_name,
@@ -158,4 +165,43 @@ class TaskQueue:
                 await connection.close()
 
 
-task_queue = TaskQueue.from_environment()
+TASK_QUEUE_NAME = os.getenv("TASK_QUEUE_NAME", "demo_tasks")
+TASK_DLQ_NAME = os.getenv("TASK_DLQ_NAME", f"{TASK_QUEUE_NAME}.dlq")
+
+
+def _task_retry_delays() -> tuple[int, ...]:
+    raw_delays = os.getenv("TASK_RETRY_DELAYS_SECONDS", "10,60,600")
+    try:
+        delays = tuple(int(value.strip()) for value in raw_delays.split(","))
+    except ValueError as exc:
+        raise RuntimeError("TASK_RETRY_DELAYS_SECONDS must contain integers") from exc
+    if not delays or any(delay < 1 for delay in delays):
+        raise RuntimeError("TASK_RETRY_DELAYS_SECONDS must contain positive integers")
+    return delays
+
+
+TASK_RETRY_DELAYS_SECONDS = _task_retry_delays()
+task_queue = TaskQueue.from_environment(
+    prefetch_count=10,
+    queue_name=TASK_QUEUE_NAME,
+)
+task_dlq_queue = TaskQueue.from_environment(queue_name=TASK_DLQ_NAME)
+task_retry_queues = {
+    attempt: TaskQueue.from_environment(
+        queue_name=f"{TASK_QUEUE_NAME}.retry.{delay}s",
+        queue_arguments={
+            "x-message-ttl": delay * 1000,
+            "x-dead-letter-exchange": "",
+            "x-dead-letter-routing-key": TASK_QUEUE_NAME,
+        },
+    )
+    for attempt, delay in enumerate(TASK_RETRY_DELAYS_SECONDS, start=1)
+}
+
+
+async def close_task_queues() -> None:
+    await asyncio.gather(
+        task_queue.close(),
+        task_dlq_queue.close(),
+        *(queue.close() for queue in task_retry_queues.values()),
+    )

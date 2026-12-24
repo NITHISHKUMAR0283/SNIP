@@ -21,16 +21,17 @@ from src.features.auth.router import router as auth_router
 from src.features.email_jobs.router import router as email_jobs_router
 from src.features.links.router import router as links_router
 from src.features.notifications.router import router as notifications_router
-from src.features.reports.router import report_queue, router as reports_router
+from src.features.reports.router import router as reports_router
 from src.features.roles.router import router as roles_router
 from src.features.tasks.router import router as tasks_router
 from src.features.tenants.router import router as tenants_router
 from src.features.users.router import router as users_router
 from src.features.workspaces.router import router as workspaces_router
-from src.integrations.task_queue import task_queue
+from src.integrations.task_queue import close_task_queues
 from src.integrations.click_queue import click_queue
 from src.integrations.email_queue import close_email_queues
-from src.integrations.link_expiry_queue import link_expiry_delay_queue
+from src.integrations.link_expiry_queue import close_link_expiry_queues
+from src.integrations.report_queue import close_report_queues
 from src.jobs.link_cleanup import purge_expired_links
 
 session_secret = os.environ.get("SESSION_SECRET")
@@ -211,10 +212,10 @@ async def stop_link_cleanup_job() -> None:
                 pass
     finally:
         await asyncio.gather(
-            task_queue.close(),
+            close_task_queues(),
             click_queue.close(),
-            report_queue.close(),
-            link_expiry_delay_queue.close(),
+            close_report_queues(),
+            close_link_expiry_queues(),
             close_email_queues(),
         )
 

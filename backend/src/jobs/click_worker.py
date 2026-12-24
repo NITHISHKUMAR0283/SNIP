@@ -15,9 +15,10 @@ from sqlalchemy.orm import Session
 from src.db import Click, LinkActivity, worker_session
 from src.integrations.click_retry_queue import (
     CLICK_DLQ_NAME,
-    CLICK_RETRY_DELAYS_SECONDS,
+    CLICK_MAX_RETRIES,
+    CLICK_RETRY_DELAY_SECONDS,
     click_dlq_queue,
-    click_retry_queues,
+    click_retry_queue,
 )
 from src.integrations.task_queue import QueueUnavailableError, TaskQueue
 
@@ -118,7 +119,7 @@ async def process_click_message(message: AbstractIncomingMessage) -> None:
     try:
         event = _parse_click_event(message.body)
         previous_attempts = int((message.headers or {}).get("x-attempt", 0))
-        if not 0 <= previous_attempts <= len(CLICK_RETRY_DELAYS_SECONDS):
+        if not 0 <= previous_attempts <= CLICK_MAX_RETRIES:
             raise ValueError("x-attempt is outside the configured retry range")
     except (KeyError, TypeError, UnicodeDecodeError, ValueError) as exc:
         logger.warning(
@@ -140,9 +141,9 @@ async def process_click_message(message: AbstractIncomingMessage) -> None:
             )
             retry_number = previous_attempts + 1
             payload = _serialize_click_event(event)
-            if retry_number <= len(CLICK_RETRY_DELAYS_SECONDS):
+            if retry_number <= CLICK_MAX_RETRIES:
                 try:
-                    await click_retry_queues[retry_number].publish_payload(
+                    await click_retry_queue.publish_payload(
                         payload,
                         message_id=event["event_id"],
                         headers={
@@ -161,7 +162,7 @@ async def process_click_message(message: AbstractIncomingMessage) -> None:
                     "Scheduled click retry event_id=%s attempt=%s delay_seconds=%s",
                     event["event_id"],
                     retry_number,
-                    CLICK_RETRY_DELAYS_SECONDS[retry_number - 1],
+                    CLICK_RETRY_DELAY_SECONDS,
                 )
             else:
                 try:
@@ -195,7 +196,7 @@ async def run_worker(queue: TaskQueue) -> None:
     while True:
         try:
             await asyncio.gather(
-                *(retry_queue.connect() for retry_queue in click_retry_queues.values()),
+                click_retry_queue.connect(),
                 click_dlq_queue.connect(),
             )
             await queue.consume(process_click_message)
@@ -229,7 +230,7 @@ async def main() -> None:
         await queue.close()
         await asyncio.gather(
             click_dlq_queue.close(),
-            *(retry_queue.close() for retry_queue in click_retry_queues.values()),
+            click_retry_queue.close(),
         )
 
 

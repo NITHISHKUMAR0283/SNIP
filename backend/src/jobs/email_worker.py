@@ -14,6 +14,7 @@ from src.integrations.email import (
 )
 from src.integrations.email_queue import (
     EMAIL_DLQ_NAME,
+    EMAIL_MAX_PRIORITY,
     EMAIL_QUEUE_NAME,
     EMAIL_RETRY_DELAYS_SECONDS,
     email_queue,
@@ -189,6 +190,9 @@ async def process_email_message(message: AbstractIncomingMessage) -> None:
 async def run_worker(queue: TaskQueue) -> None:
     while True:
         try:
+            await asyncio.gather(
+                *(retry_queue.connect() for retry_queue in email_retry_queues.values())
+            )
             await queue.consume(process_email_message)
             logger.info("Email worker is listening")
             await asyncio.Future()
@@ -211,7 +215,8 @@ async def main() -> None:
         prefetch_count=1,
         queue_name=EMAIL_QUEUE_NAME,
         dead_letter_queue=EMAIL_DLQ_NAME,
-        queue_arguments={"x-max-priority": 10},
+        queue_arguments={"x-max-priority": EMAIL_MAX_PRIORITY},
+        dead_letter_queue_arguments={"x-max-priority": EMAIL_MAX_PRIORITY},
     )
     try:
         await run_worker(queue)

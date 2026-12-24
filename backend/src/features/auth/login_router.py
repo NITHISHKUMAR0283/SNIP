@@ -27,7 +27,11 @@ from src.integrations.email import (
     password_reset_code_content,
     password_reset_link_content,
 )
-from src.integrations.email_queue import create_email_job, publish_email_job
+from src.integrations.email_queue import (
+    EMAIL_HIGH_PRIORITY,
+    create_email_job,
+    publish_email_job,
+)
 from src.integrations.task_queue import QueueUnavailableError
 from src.features.auth.security import (
     create_access_token,
@@ -332,7 +336,6 @@ def request_password_reset(
             expires_at=now + PASSWORD_RESET_TTL,
         )
         email_subject, email_body = password_reset_code_content(credential)
-        priority = 10
     else:
         credential = secrets.token_urlsafe(32)
         challenge = PasswordResetLink(
@@ -341,7 +344,6 @@ def request_password_reset(
             expires_at=now + PASSWORD_RESET_TTL,
         )
         email_subject, email_body = password_reset_link_content(credential)
-        priority = 5
     db.add(challenge)
     db.flush()
     challenge_id = (
@@ -354,7 +356,7 @@ def request_password_reset(
         user.email,
         email_subject,
         email_body,
-        priority=priority,
+        priority=EMAIL_HIGH_PRIORITY,
         dedupe_key=f"password-reset:{'otp' if is_otp else 'link'}:{challenge_id}",
     )
     db.commit()

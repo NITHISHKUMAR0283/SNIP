@@ -17,7 +17,11 @@ from src.features.auth.security import (
 )
 from src.features.users.schemas import UserCreate, UserCreateResponse, UserResponse
 from src.integrations.email import password_setup_content
-from src.integrations.email_queue import create_email_job, publish_email_job
+from src.integrations.email_queue import (
+    EMAIL_HIGH_PRIORITY,
+    create_email_job,
+    publish_email_job,
+)
 from src.integrations.task_queue import QueueUnavailableError
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -92,7 +96,7 @@ def create_user(
             new_user.email,
             subject,
             body,
-            priority=5,
+            priority=EMAIL_HIGH_PRIORITY,
             dedupe_key=f"setup:{setup_link.setup_link_id}",
         )
     db.commit()
@@ -201,7 +205,7 @@ def resend_setup_link(
         user.email,
         subject,
         body,
-        priority=5,
+        priority=EMAIL_HIGH_PRIORITY,
         dedupe_key=f"setup:{setup_link.setup_link_id}",
     )
     db.commit()

@@ -14,6 +14,7 @@ class TaskQueueTests(unittest.IsolatedAsyncioTestCase):
             "amqp://localhost",
             "reports.build",
             dead_letter_queue="reports.build.dlq",
+            dead_letter_queue_arguments={"x-max-priority": 10},
         )
         dead_letter = SimpleNamespace()
         work_queue = SimpleNamespace()
@@ -36,7 +37,11 @@ class TaskQueueTests(unittest.IsolatedAsyncioTestCase):
 
         channel.declare_queue.assert_has_awaits(
             [
-                call("reports.build.dlq", durable=True),
+                call(
+                    "reports.build.dlq",
+                    durable=True,
+                    arguments={"x-max-priority": 10},
+                ),
                 call(
                     "reports.build",
                     durable=True,

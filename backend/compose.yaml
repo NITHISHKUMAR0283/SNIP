@@ -33,6 +33,20 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL for the click and report workers}
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      REPORT_WORKER_FAILURE_SIMULATION_ENABLED: ${REPORT_WORKER_FAILURE_SIMULATION_ENABLED:-false}
+      REPORT_RETRY_DELAYS_SECONDS: ${REPORT_RETRY_DELAYS_SECONDS:-10,60,600}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  task-worker:
+    build: .
+    command: ["python", "-m", "src.jobs.task_worker"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL for all workers}
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      TASK_RETRY_DELAYS_SECONDS: ${TASK_RETRY_DELAYS_SECONDS:-10,60,600}
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -65,6 +79,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL for all workers}
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
       LINK_RETENTION_SECONDS: ${LINK_RETENTION_SECONDS:-2592000}
+      LINK_EXPIRY_RETRY_DELAYS_SECONDS: ${LINK_EXPIRY_RETRY_DELAYS_SECONDS:-10,60,600}
     depends_on:
       rabbitmq:
         condition: service_healthy

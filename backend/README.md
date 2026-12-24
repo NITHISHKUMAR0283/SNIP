@@ -2,9 +2,11 @@
 
 The API publishes click events to `clicks.write` and report jobs to
 `reports.build`. Click events use a unique event ID so a redelivery or replay
-cannot create duplicate click or visit rows. Report jobs are retried three
-times; the third failure marks the report `failed` and dead-letters the message
-to `reports.build.dlq`.
+cannot create duplicate click or visit rows. Report, demo-task, and link-expiry
+workers use durable TTL retry queues and dead-letter exhausted jobs. Report
+jobs are retried after 10, 60, and 600 seconds by default; after the initial
+attempt plus three retries, the report is marked `failed` and its message is
+dead-lettered to `reports.build.dlq`.
 
 ## Database migration
 
@@ -44,7 +46,7 @@ credentials. Then, from `backend`, run:
 ```
 
 This opens separate PowerShell windows for MinIO, Mailpit, FastAPI, the click,
-report, email, and link-expiry workers, and the static frontend server. The
+report, demo-task, email, and link-expiry workers, and the static frontend server. The
 frontend is at `http://127.0.0.1:5500`. Backend processes load settings from
 `.env`. Press Ctrl+C in a process window to stop that process. The MinIO
 console is at `http://127.0.0.1:9001` and Mailpit at
@@ -60,6 +62,31 @@ docker compose up --build -d
 This Compose setup starts its own RabbitMQ container. Compose workers use the
 internal hostname `rabbitmq`; the API can run on Windows and uses
 `RABBITMQ_URL` from `.env`.
+
+Report, demo-task, and link-expiry retries use `*.retry.<delay>s` queues with
+TTL dead-letter routing back to their main queues. Their delay lists are
+configured with `REPORT_RETRY_DELAYS_SECONDS`, `TASK_RETRY_DELAYS_SECONDS`,
+and `LINK_EXPIRY_RETRY_DELAYS_SECONDS` (default `10,60,600`). The report
+download-expiry scheduler remains the separate `links.expiry.delay` queue.
+
+### Simulate report worker failure from the frontend
+
+For a local failure drill, set these values in `backend/.env`:
+
+```dotenv
+REPORT_WORKER_FAILURE_SIMULATION_ENABLED=true
+REPORT_RETRY_DELAYS_SECONDS=1,2,3
+```
+
+Restart the FastAPI process and report worker so they load the settings. In
+the frontend, open **Reports**, select **Simulate worker failure (test only)**,
+and generate a report. The report worker intentionally fails all four
+attempts (the initial attempt plus three retries). Use **Check status** until
+the UI shows `failed`; RabbitMQ should show the final message in
+`reports.build.dlq`. The
+short delay list is for local testing only. Set the simulation flag back to
+`false` after the drill. The simulation request is rejected by the API unless
+the flag is explicitly enabled.
 
 The buffering commands below are only for that Compose setup: they stop the
 click-writer container, inspect the broker container's queue, then restart the
@@ -120,17 +147,19 @@ manually for T14.2.
 
 The click writer prefetches 10 messages, so up to 10 deliveries may show as
 unacknowledged while they are being processed. On a database failure, the worker
-publishes the persistent event to a durable TTL retry queue (10, 60, then 600
-seconds) and acknowledges the original delivery only after that publish
-succeeds. After three delayed retries, a further failure is published to the
-durable `clicks.dlq` queue. If RabbitMQ is unavailable while scheduling a retry
-or dead-letter, the original message is requeued. The worker's database writes
-run off the event loop and SQLAlchemy checks stale connections on checkout. The
-worker declares all retry queues and the DLQ at startup, so they appear in the
-RabbitMQ UI even when empty. Override the defaults with
-`CLICK_RETRY_DELAYS_SECONDS` if needed. Restart an older worker process after
-deploying these changes so its current unacknowledged deliveries are returned
-to RabbitMQ.
+publishes the persistent event to one durable TTL retry queue and acknowledges
+the original delivery only after that publish succeeds. After the retry queue's
+TTL (10 seconds by default), RabbitMQ dead-letters the event back to
+`clicks.write`; this repeats up to three retries, after which a further failure
+is published to the durable `clicks.dlq` queue. If RabbitMQ is unavailable while
+scheduling a retry or dead-letter, the original message is requeued. The
+worker's database writes run off the event loop and SQLAlchemy checks stale
+connections on checkout. The worker declares the retry queue and DLQ at startup,
+so they appear in the RabbitMQ UI even when empty. Override the defaults with
+`CLICK_RETRY_DELAY_SECONDS` and `CLICK_MAX_RETRIES` if needed. Existing
+attempt-specific retry queues are not deleted automatically; drain them before
+removing them from RabbitMQ. Restart an older worker process after deploying
+these changes so its current unacknowledged deliveries are returned to RabbitMQ.
 
 For T14.3, the script sends an untracked warm-up redirect before the measured
 load. Stop PostgreSQL after load begins, keep it down for 60 seconds, and
@@ -189,10 +218,13 @@ email job in the same database transaction. Notifications are available at
 key derived from `JWT_SECRET` unless `EMAIL_ENCRYPTION_KEY` is configured.
 For deployments, configure the same stable `EMAIL_ENCRYPTION_KEY` for the API
 and email worker; do not rotate it while encrypted jobs are pending.
-The email worker uses the durable priority queue `email.send`, schedules
-retries after 10 seconds, 1 minute, and 10 minutes, then marks the job failed
-and routes its message to `email.dlq`. Mailpit is available at
-`http://localhost:8025`.
+The email worker uses durable priority queues for `email.send`, its delayed
+retry queues, and `email.dlq` (priority range 0–10). Password-reset OTPs,
+password-reset links, and password-setup/resend links use priority 9; normal
+email jobs default to priority 5. High-priority jobs are delivered ahead of
+lower-priority messages waiting in the same queue. Retries are scheduled after
+10 seconds, 1 minute, and 10 minutes, then the job is marked failed and routed
+to `email.dlq`. Mailpit is available at `http://localhost:8025`.
 
 Trash expiration is scheduled through a durable TTL queue and checks that the
 link is still trashed with the same deletion timestamp before purging it. For
