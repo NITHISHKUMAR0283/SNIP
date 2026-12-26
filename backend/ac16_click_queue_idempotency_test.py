@@ -10,6 +10,10 @@ import asyncio
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
+from sqlalchemy import select
+
+from src.db import Link, worker_session
+from src.features.links.router import _allow_public_link_lookup
 from src.integrations.click_retry_queue import CLICK_QUEUE_NAME
 from src.integrations.task_queue import TaskQueue
 
@@ -42,6 +46,23 @@ async def publish_duplicate_clicks(
     print("Inspect clicks.event_id and LinkActivity rows for the event_id above.")
 
 
+def resolve_link_id(requested_link_id: int | None = None) -> int:
+    with worker_session() as db:
+        _allow_public_link_lookup(db)
+        statement = select(Link.link_id).where(Link.deleted_at.is_(None))
+        if requested_link_id is not None:
+            statement = statement.where(Link.link_id == requested_link_id)
+        else:
+            statement = statement.order_by(Link.link_id).limit(1)
+        link_id = db.scalar(statement)
+
+    if link_id is None:
+        if requested_link_id is not None:
+            raise LookupError(f"Active link {requested_link_id} was not found")
+        raise LookupError("No active link exists in the database")
+    return int(link_id)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Publish repeated copies of one click event for AC16."
@@ -49,14 +70,14 @@ def main() -> int:
     parser.add_argument(
         "--link-id",
         type=int,
-        required=True,
-        help="Existing link ID referenced by the click event",
+        default=None,
+        help="Active link ID (defaults to the first active link in the database)",
     )
     parser.add_argument(
         "--count",
         type=int,
-        default=5000,
-        help="Number of identical messages to publish (default: 5000)",
+        default=100,
+        help="Number of identical messages to publish (default: 100)",
     )
     parser.add_argument(
         "--event-id",
@@ -64,15 +85,16 @@ def main() -> int:
         help="Optional UUID to use; generated when omitted",
     )
     args = parser.parse_args()
-    if args.link_id < 1:
+    if args.link_id is not None and args.link_id < 1:
         parser.error("--link-id must be positive")
     if args.count < 1:
         parser.error("--count must be positive")
 
     event_id = args.event_id or str(uuid4())
     try:
-        UUID(event_id)
-        asyncio.run(publish_duplicate_clicks(args.link_id, args.count, event_id))
+        event_id = str(UUID(event_id))
+        link_id = resolve_link_id(args.link_id)
+        asyncio.run(publish_duplicate_clicks(link_id, args.count, event_id))
     except ValueError:
         parser.error("--event-id must be a UUID")
     except Exception as exc:

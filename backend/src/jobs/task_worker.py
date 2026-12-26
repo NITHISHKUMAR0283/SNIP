@@ -6,6 +6,7 @@ from aio_pika.abc import AbstractIncomingMessage
 
 from src.integrations.task_queue import (
     TASK_RETRY_DELAYS_SECONDS,
+    TASK_QUEUE_NAME,
     TASK_DLQ_NAME,
     task_queue,
     task_dlq_queue,
@@ -136,8 +137,14 @@ async def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        force=True,
     )
     queue = task_queue
+    logger.info(
+        "Starting demo task worker queue=%s concurrency=%s",
+        TASK_QUEUE_NAME,
+        WORKER_CONCURRENCY,
+    )
     try:
         await run_worker(queue)
     finally:

@@ -213,7 +213,9 @@ async def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        force=True,
     )
+    logger.info("Starting email worker queue=%s", EMAIL_QUEUE_NAME)
     queue = TaskQueue.from_environment(
         prefetch_count=1,
         queue_name=EMAIL_QUEUE_NAME,

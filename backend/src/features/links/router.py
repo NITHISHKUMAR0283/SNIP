@@ -26,7 +26,7 @@ from fastapi import (
 from fastapi.responses import RedirectResponse
 from qrcode import QRCode
 from qrcode.image.svg import SvgImage
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from minio.error import S3Error
@@ -48,6 +48,7 @@ def _get_storage():
 from src.db import (
     Link,
     LinkActivity,
+    LinkExpirySchedule,
     LinkShare,
     User,
     UserStatus,
@@ -57,7 +58,7 @@ from src.db import (
     get_redirect_db,
 )
 from src.features.auth.security import get_curr_user, get_optional_curr_user
-from src.jobs.link_cleanup import is_link_retention_expired
+from src.jobs.link_cleanup import LINK_RETENTION_PERIOD, is_link_retention_expired
 from .schemas import (
     LinkActivityResponse,
     LinkCreate,
@@ -70,7 +71,6 @@ from src.features.workspaces.router import _get_membership, _get_workspace
 from src.features.links.events import record_share_event
 from src.integrations.click_queue import click_queue
 from src.integrations.email_queue import publish_email_job
-from src.integrations.link_expiry_queue import link_expiry_delay_queue
 from src.integrations.task_queue import QueueUnavailableError
 
 router = APIRouter(tags=["links"])
@@ -939,25 +939,20 @@ def move_link_to_trash(
     link = _ensure_manage_access(db, link_id, current_user)
     link.deleted_at = datetime.now(timezone.utc)
     deleted_at = link.deleted_at
+    schedule = db.get(LinkExpirySchedule, link_id)
+    if schedule is None:
+        schedule = LinkExpirySchedule(
+            link_id=link_id,
+            deleted_at=deleted_at,
+            scheduled_for=deleted_at + LINK_RETENTION_PERIOD,
+        )
+        db.add(schedule)
+    else:
+        schedule.deleted_at = deleted_at
+        schedule.scheduled_for = deleted_at + LINK_RETENTION_PERIOD
     db.query(LinkShare).filter(LinkShare.link_id == link_id).delete()
     _record_activity(db, link, current_user.user_id, "trashed")
     db.commit()
-    try:
-        run_async(
-            partial(
-                link_expiry_delay_queue.publish_payload,
-                {
-                    "link_id": link_id,
-                    "deleted_at": deleted_at.isoformat(),
-                },
-                message_id=str(uuid.uuid4()),
-            )
-        )
-    except QueueUnavailableError:
-        logger.exception(
-            "Could not schedule delayed trash cleanup link_id=%s; periodic cleanup remains enabled",
-            link_id,
-        )
 
 
 @router.post("/links/{link_id}/restore", response_model=LinkResponse)
@@ -976,6 +971,11 @@ def restore_link(
             detail="The link's 30-day restore period has expired",
         )
     link.deleted_at = None
+    db.execute(
+        delete(LinkExpirySchedule).where(
+            LinkExpirySchedule.link_id == link_id
+        )
+    )
     _record_activity(db, link, current_user.user_id, "restored")
     db.flush()
     response = _link_response(db, link)

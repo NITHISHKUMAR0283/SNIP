@@ -62,7 +62,6 @@ flowchart LR
     Rabbit --> ClickWorker
     Rabbit --> ReportWorker
     Rabbit --> EmailWorker
-    Rabbit --> LinkWorker
     Rabbit --> TaskWorker
     ClickWorker --> DB
     ReportWorker --> DB
@@ -112,12 +111,11 @@ lives in `backend/migrations/versions/`.
 | Click persistence | `clicks.write` | TTL retry queue, then `clicks.dlq` |
 | Email delivery | `email.send` | Delayed queues default to 10 seconds, 60 seconds, and 600 seconds; exhausted jobs go to `email.dlq`. Priority is supported. |
 | Report generation | `reports.build` | Delayed queues default to 10, 60, and 600 seconds; after three retries, the report is marked failed and the message goes to `reports.build.dlq`. |
-| Link expiry | `links.expiry` | `links.expiry.delay` schedules the retention delay; separate delayed retry queues handle processing errors, then `links.expiry.dlq`. |
 | Demo task | `demo_tasks` | Delayed retries default to 10, 60, and 600 seconds, then `demo_tasks.dlq`. |
 
 Queue delays can be changed through the variables shown in
 [`backend/.env.example`](backend/.env.example). Retry queues are separate from
-the 30-day link-expiry delay queue.
+link-expiry scheduling, which uses PostgreSQL and does not use RabbitMQ.
 
 ## Technology
 
@@ -257,7 +255,8 @@ docker compose up --build -d
 ```
 
 This starts its own RabbitMQ and Mailpit containers plus click, report, task,
-email, and link-expiry workers. Containers use `rabbitmq` as the broker host.
+email, and link-expiry workers. The link-expiry worker connects only to
+PostgreSQL; the other RabbitMQ workers use `rabbitmq` as the broker host.
 If the API runs directly on Windows, it should use `localhost` in
 `RABBITMQ_URL`; if the API or workers run in Docker and PostgreSQL is on the
 Windows host, use `host.docker.internal` for the database host.
@@ -301,10 +300,13 @@ lock waits, or dead tuples; rate-limit state is in Redis and the old
 
 For click queue buffering drills and their service requirements, see the
 AC14–16 instructions in [`backend/README.md`](backend/README.md). The AC24
-report tool can run the local load test and collect test-suite output:
+report compares Module 2 and Module 4 load results and accepts six operational
+failure drills only when evidence files are attached:
 
 ```powershell
-python .\ac24_lab_report.py --url http://127.0.0.1:8000/r/smalleer --duration 10 --output .\AC24-module-4-lab-report.md
+python .\ac13_load_test.py --url http://127.0.0.1:8000/r/smalleer --rates 10,25,50,100 --duration 10 --record-clicks --output .\module2.json
+python .\ac24_lab_report.py --init-drill-manifest .\ac24-drills.json
+python .\ac24_lab_report.py --module2-report .\module2.json --drill-manifest .\ac24-drills.json --output .\AC24-module-4-lab-report.md
 ```
 
 ## Report worker failure drill

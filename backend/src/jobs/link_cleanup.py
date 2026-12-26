@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from src.db import Click, Link, LinkActivity, LinkShare
+from src.db import Click, Link, LinkActivity, LinkExpirySchedule, LinkShare
 
 LINK_RETENTION_PERIOD = timedelta(
     seconds=int(os.getenv("LINK_RETENTION_SECONDS", str(30 * 24 * 60 * 60)))
@@ -84,3 +84,50 @@ def purge_expired_link_event(
         db.rollback()
         raise
     return int(result.rowcount or 0)
+
+
+def purge_due_link_expiry_schedules(
+    db: Session,
+    now: datetime | None = None,
+    batch_size: int = 100,
+) -> int:
+    current_time = _as_utc(now or datetime.now(timezone.utc))
+    schedules = db.scalars(
+        select(LinkExpirySchedule)
+        .where(LinkExpirySchedule.scheduled_for <= current_time)
+        .order_by(LinkExpirySchedule.scheduled_for)
+        .limit(batch_size)
+        .with_for_update(skip_locked=True)
+    ).all()
+    purged = 0
+    try:
+        for schedule in schedules:
+            link = db.scalar(
+                select(Link)
+                .where(Link.link_id == schedule.link_id)
+                .with_for_update()
+            )
+            if (
+                link is not None
+                and link.deleted_at is not None
+                and _as_utc(link.deleted_at) == _as_utc(schedule.deleted_at)
+            ):
+                if not is_link_retention_expired(link.deleted_at, current_time):
+                    schedule.scheduled_for = (
+                        _as_utc(link.deleted_at) + LINK_RETENTION_PERIOD
+                    )
+                    continue
+                for related_model in (LinkShare, LinkActivity, Click):
+                    db.execute(
+                        delete(related_model).where(
+                            related_model.link_id == link.link_id
+                        )
+                    )
+                db.delete(link)
+                purged += 1
+            db.delete(schedule)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return purged

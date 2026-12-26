@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from src.db import Link, LinkActivity, Report, worker_session
 from src.integrations.report_queue import (
     report_queue,
+    REPORT_QUEUE_NAME,
     REPORT_RETRY_DELAYS_SECONDS,
     report_retry_queues,
 )
@@ -288,8 +289,10 @@ async def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        force=True,
     )
     queue = report_queue
+    logger.info("Starting report worker queue=%s", REPORT_QUEUE_NAME)
     try:
         await run_worker(queue)
     finally:

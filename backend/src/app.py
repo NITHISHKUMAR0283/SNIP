@@ -30,7 +30,6 @@ from src.features.workspaces.router import router as workspaces_router
 from src.integrations.task_queue import close_task_queues
 from src.integrations.click_queue import click_queue
 from src.integrations.email_queue import close_email_queues
-from src.integrations.link_expiry_queue import close_link_expiry_queues
 from src.integrations.report_queue import close_report_queues
 from src.jobs.link_cleanup import purge_expired_links
 
@@ -215,7 +214,6 @@ async def stop_link_cleanup_job() -> None:
             close_task_queues(),
             click_queue.close(),
             close_report_queues(),
-            close_link_expiry_queues(),
             close_email_queues(),
         )
 

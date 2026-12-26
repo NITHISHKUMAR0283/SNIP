@@ -1525,15 +1525,26 @@ function renderShares(shares) {
     const item = document.createElement("li");
     const identity = document.createElement("span");
     identity.textContent = `${share.viewer_name} · ${share.viewer_email}`;
+    const shareId = document.createElement("span");
+    shareId.className = "share-id";
+    shareId.textContent = `Share ID: ${share.share_id}`;
     const expiry = document.createElement("small");
     expiry.textContent = share.expires_at
       ? `Expires ${new Date(share.expires_at).toLocaleDateString()}`
       : "Never expires";
+    const replay = document.createElement("code");
+    const replayCommand = `python .\\ac19_share_idempotency_test.py --share-id ${share.share_id} --count 10`;
+    replay.textContent = replayCommand;
+    replay.className = "share-replay-command";
+    const copyReplay = document.createElement("button");
+    copyReplay.type = "button";
+    copyReplay.dataset.copyShareId = String(share.share_id);
+    copyReplay.textContent = "Copy replay command";
     const remove = document.createElement("button");
     remove.type = "button";
     remove.dataset.shareId = String(share.share_id);
     remove.textContent = "Remove";
-    item.append(identity, expiry, remove);
+    item.append(identity, shareId, expiry, replay, copyReplay, remove);
     list.append(item);
   });
   if (!shares.length) {
@@ -1565,6 +1576,17 @@ byId("share-link-form").addEventListener("submit", async (event) => {
 });
 
 byId("share-list").addEventListener("click", async (event) => {
+  const copyButton = event.target.closest("button[data-copy-share-id]");
+  if (copyButton) {
+    const command = `python .\\ac19_share_idempotency_test.py --share-id ${copyButton.dataset.copyShareId} --count 10`;
+    try {
+      await navigator.clipboard.writeText(command);
+      setMessage(byId("share-message"), "Replay command copied. Run it from the backend directory.");
+    } catch (error) {
+      setMessage(byId("share-message"), `Could not copy command: ${error.message}`);
+    }
+    return;
+  }
   const button = event.target.closest("button[data-share-id]");
   if (!button) return;
   try {

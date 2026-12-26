@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 import math
 import os
+from pathlib import Path
 import platform
 from statistics import median
 import sys
@@ -179,7 +180,9 @@ def request_once(
         status_code = exc.code
         exc.close()
     except (URLError, TimeoutError, OSError) as exc:
-        status_code = "ERROR:" + type(exc).__name__
+        reason = getattr(exc, "reason", None)
+        suffix = f":{reason}" if reason else ""
+        status_code = "ERROR:" + type(exc).__name__ + suffix
     return status_code, (time.perf_counter() - scheduled_at) * 1000
 
 
@@ -256,7 +259,8 @@ def click_queue_depth() -> int:
         )
         try:
             channel = await connection.channel()
-            queue = await channel.declare_queue("clicks.write", durable=True)
+            queue_name = os.getenv("CLICK_QUEUE_NAME", "clicks.write")
+            queue = await channel.declare_queue(queue_name, durable=True)
             return int(queue.declaration_result.message_count)
         finally:
             await connection.close()
@@ -373,6 +377,7 @@ def run_level(url: str, rate: int, duration: int, client_ips: int, record_clicks
         "click_queue_depth_before": before_queue_depth,
         "click_queue_depth_after": after_queue_depth,
         "click_queue_depth_max": max(queue_depth_samples),
+        "click_queue_depth_samples": queue_depth_samples,
     }
 
 
@@ -502,6 +507,7 @@ def main() -> None:
         "target": args.url,
         "mode": "until_break" if args.until_break else "fixed_rates",
         "duration_per_level_seconds": args.duration,
+        "client_ips": args.client_ips,
         "rates": list(rates),
         "rate_ceiling": args.max_rate if args.until_break else None,
         "max_p95_ms": args.max_p95_ms,
@@ -583,12 +589,16 @@ def main() -> None:
         "rate_limits dead tuples are null when that PostgreSQL table is absent."
     )
     if args.output:
-        with open(args.output, "w", encoding="utf-8") as report_file:
+        output_path = Path(args.output)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with output_path.open("w", encoding="utf-8") as report_file:
             json.dump(report, report_file, indent=2)
-        print(f"JSON report saved to: {args.output}")
-    with open(args.markdown_output, "w", encoding="utf-8") as report_file:
+        print(f"JSON report saved to: {output_path}")
+    markdown_path = Path(args.markdown_output)
+    markdown_path.parent.mkdir(parents=True, exist_ok=True)
+    with markdown_path.open("w", encoding="utf-8") as report_file:
         report_file.write(render_markdown_report(report))
-    print(f"Markdown report saved to: {args.markdown_output}")
+    print(f"Markdown report saved to: {markdown_path}")
 
 
 if __name__ == "__main__":

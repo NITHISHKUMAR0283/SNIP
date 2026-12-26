@@ -223,6 +223,12 @@ async def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        force=True,
+    )
+    logger.info(
+        "Starting click worker queue=%s concurrency=%s",
+        os.getenv("CLICK_QUEUE_NAME", "clicks.write"),
+        WORKER_CONCURRENCY,
     )
     queue = TaskQueue.from_environment(
         prefetch_count=WORKER_CONCURRENCY,

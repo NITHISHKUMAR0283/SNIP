@@ -2,8 +2,9 @@
 
 The API publishes click events to `clicks.write` and report jobs to
 `reports.build`. Click events use a unique event ID so a redelivery or replay
-cannot create duplicate click or visit rows. Report, demo-task, and link-expiry
-workers use durable TTL retry queues and dead-letter exhausted jobs. Report
+cannot create duplicate click or visit rows. Report and demo-task workers use
+durable TTL retry queues and dead-letter exhausted jobs. Link expiry uses
+cancellable schedules in PostgreSQL and has no RabbitMQ queue. Report
 jobs are retried after 10, 60, and 600 seconds by default; after the initial
 attempt plus three retries, the report is marked `failed` and its message is
 dead-lettered to `reports.build.dlq`.
@@ -63,11 +64,11 @@ This Compose setup starts its own RabbitMQ container. Compose workers use the
 internal hostname `rabbitmq`; the API can run on Windows and uses
 `RABBITMQ_URL` from `.env`.
 
-Report, demo-task, and link-expiry retries use `*.retry.<delay>s` queues with
-TTL dead-letter routing back to their main queues. Their delay lists are
-configured with `REPORT_RETRY_DELAYS_SECONDS`, `TASK_RETRY_DELAYS_SECONDS`,
-and `LINK_EXPIRY_RETRY_DELAYS_SECONDS` (default `10,60,600`). The report
-download-expiry scheduler remains the separate `links.expiry.delay` queue.
+Report and demo-task retries use `*.retry.<delay>s` queues with TTL
+dead-letter routing back to their main queues. Their delay lists are configured
+with `REPORT_RETRY_DELAYS_SECONDS` and `TASK_RETRY_DELAYS_SECONDS` (default
+`10,60,600`). The link-expiry worker polls cancellable expiry schedules stored
+in PostgreSQL. Restoring a link deletes its pending schedule row.
 
 ### Simulate report worker failure from the frontend
 
@@ -90,15 +91,14 @@ the flag is explicitly enabled.
 
 ### Simulate retry failures in every worker
 
-For a local retry drill across the click, email, report, demo-task, and link
-expiry workers, set this in `backend/.env`:
+For a local retry drill across the click, email, report, and demo-task workers,
+set this in `backend/.env`:
 
 ```dotenv
 WORKER_FAILURE_SIMULATION_ENABLED=true
 EMAIL_RETRY_DELAYS_SECONDS=1,2,3
 REPORT_RETRY_DELAYS_SECONDS=1,2,3
 TASK_RETRY_DELAYS_SECONDS=1,2,3
-LINK_EXPIRY_RETRY_DELAYS_SECONDS=1,2,3
 ```
 
 Restart the workers after changing `.env`. Each worker will raise a simulated
@@ -210,7 +210,35 @@ replays retained events. Start the click writer to persist them. The
 `--broker-down` option verifies redirect statuses and reports the expected
 buffer/overflow counts; confirm the actual overflow count in API logs.
 
+For AC16, publish copies of one click event using the same event UUID. The
+script selects the first active link and generates the UUID by default; pass
+`--link-id` or `--event-id` to choose them yourself:
+
+```powershell
+python .\ac16_click_queue_idempotency_test.py --count 100
+```
+
 ## Implementation map (AC14–AC24)
+
+### AC19 duplicate share email delivery demo
+
+Share a link with a Viewer through the app. In the link's Share dialog, each
+current share shows a replay command and a **Copy replay command** button. The
+Viewer must have share emails enabled so the share creates an email job. Run
+the copied command from the `backend` directory, for example:
+
+```powershell
+python .\ac19_share_idempotency_test.py --share-id 123 --count 10
+```
+
+The script publishes ten copies of that share's existing email job, all using
+the same `job_id`, to `email.send`. Keep the email worker running and check
+Mailpit plus the `email_jobs` and `email_log` rows for the printed job ID. The
+job should be sent once (`attempt_count` 1, one successful log row); its later
+queue copies are acknowledged after the worker sees the job is already sent.
+The original share continues to have one notification and one `shared` audit
+row for its printed event ID. The script accepts `--count` to change the
+number of duplicate queue messages.
 
 The features below are implemented in the backend. Use the linked file and
 function as the suggested starting point when tracing each behavior.
@@ -222,9 +250,9 @@ function as the suggested starting point when tracing each behavior.
 | AC19 | Sharing a link creates a deduplicated notification and audit event, and queues email unless the Viewer disabled share emails. Users can manage their preference and access only their own notifications. | [`share_link()`](src/features/links/router.py); [`record_share_event()`](src/features/links/events.py); notification routes in [`notifications/router.py`](src/features/notifications/router.py) |
 | AC20 | Email delivery is asynchronous, records attempts, retries failures with delays, and sends exhausted jobs to the DLQ. Admins can inspect a job and retry it manually. | [`create_email_job()` and `publish_email_job()`](src/integrations/email_queue.py); [`process_email_message()` and `_record_email_failure()`](src/jobs/email_worker.py); [`get_email_job()` and `retry_email_job()`](src/features/email_jobs/router.py) |
 | AC21 | Password-reset OTP emails receive higher queue priority than regular emails. Queue priority is passed to RabbitMQ when messages are published. | [`request_password_reset()`](src/features/auth/login_router.py); [`TaskQueue.publish_payload()`](src/integrations/task_queue.py); queue/job setup in [`email_queue.py`](src/integrations/email_queue.py) |
-| AC22 | Moving a link to trash schedules delayed deletion. Restoring it invalidates the old expiry event; a periodic cleanup remains as a fallback. | [`move_link_to_trash()` and `restore_link()`](src/features/links/router.py); [`LINK_RETENTION_PERIOD` and `purge_expired_links()`](src/jobs/link_cleanup.py); [`process_link_expiry_message()` and `_purge_link()`](src/jobs/link_expiry_worker.py) |
+| AC22 | Moving a link to trash creates a cancellable database expiry schedule. Restoring removes that schedule; the worker purges due schedules, with periodic cleanup as a fallback. | [`move_link_to_trash()` and `restore_link()`](src/features/links/router.py); [`LinkExpirySchedule` and `purge_due_link_expiry_schedules()`](src/jobs/link_cleanup.py); [`run_schedule_worker()`](src/jobs/link_expiry_worker.py) |
 | AC23 | `POST /links` accepts a user-scoped `Idempotency-Key` for 24 hours: matching retries return the existing link; a different payload returns 422; different users and keys create separate links. A unique constraint resolves concurrent inserts. | [`create_link()`](src/features/links/router.py); link fields and uniqueness constraint in [`database.py`](src/db/database.py); [`test_link_idempotency.py`](tests/test_link_idempotency.py) |
-| AC24 | The bounded local load test reports redirect p95 and sampled click-queue depth. The lab-report command combines those measurements with backend test outcomes. | [`run_level()` and `click_queue_depth()`](ac13_load_test.py); [`main()` and `_render_report()`](ac24_lab_report.py); [current lab report](AC24-module-4-lab-report.md) |
+| AC24 | Compares Module 2 and Module 4 redirect p95 and sampled click-queue depth at matching rates; records six operational drills only when details and evidence files exist. | [`run_level()` and `click_queue_depth()`](ac13_load_test.py); [`DRILLS` and `_render_report()`](ac24_lab_report.py); [current lab report](AC24-module-4-lab-report.md) |
 
 ## AC13 local load ramp
 
@@ -288,11 +316,13 @@ lower-priority messages waiting in the same queue. Retries are scheduled after
 10 seconds, 1 minute, and 10 minutes, then the job is marked failed and routed
 to `email.dlq`. Mailpit is available at `http://localhost:8025`.
 
-Trash expiration is scheduled through a durable TTL queue and checks that the
-link is still trashed with the same deletion timestamp before purging it. For
-short-TTL tests, set `LINK_RETENTION_SECONDS` to the same small value for the
-host API and Compose workers before starting them. Restoring a link invalidates
-its old delayed event.
+Trash expirations are stored in `link_expiry_schedules`, so restoring a link
+deletes its pending schedule immediately. The database-only expiry worker polls
+due rows once per second and verifies the link still has the matching trash
+timestamp before purging. For short-TTL checks, set
+`LINK_RETENTION_SECONDS` to the same small value for the API and worker before
+starting them. Apply the database migration before starting the API and
+link-expiry worker.
 
 For the API acceptance checks, confirm `POST /reports` returns `202`, poll
 `GET /reports/{report_id}` until its status is `ready`, and download
@@ -301,16 +331,32 @@ report's seven-day expiry.
 
 ## AC24 lab report
 
-Run the local load and failure-drill reporter against a disposable test
-database, Redis, RabbitMQ, and API:
+Run the Module 2 build with the desired four-rate load first and preserve its
+AC13 JSON output. Then run the exact same rates and duration on Module 4. For
+example, keep both reports and evidence artifacts under a local `ac24-evidence`
+folder:
 
 ```powershell
-python ac24_lab_report.py --url http://127.0.0.1:8000/r/test-alias --duration 10 --record-clicks --output AC24-module-4-lab-report.md
+python .\ac13_load_test.py --url http://127.0.0.1:8000/r/test-alias --rates 10,25,50,100 --duration 10 --record-clicks --output .\ac24-evidence\module2.json
+python .\ac24_lab_report.py --init-drill-manifest .\ac24-evidence\drills.json
+python .\ac24_lab_report.py --module2-report .\ac24-evidence\module2.json --drill-manifest .\ac24-evidence\drills.json --output .\AC24-module-4-lab-report.md
 ```
 
-It records redirect p95 and sampled click-queue depth for each load level, then
-executes the backend failure-drill tests and records their outcomes. Without
-the local services running, the live measurements are intentionally reported
-as unavailable rather than fabricated. Use `--skip-load` to produce a
-unit-drill-only report while live services are unavailable; it explicitly marks
-the measurements as pending.
+The reporter runs Module 4's live load unless `--module4-report` supplies an
+existing AC13 JSON result. When a Module 2 report is supplied, its target, rates,
+duration, client IP count, and click-write setting are reused automatically.
+Comparisons are accepted only when those load settings match. Use
+`--record-clicks` on the Module 2 run to exercise the click queue and observe
+its depth rising and draining. Queue samples show whether depth
+rose and subsequently drained during each level. Set `completed`, `what_done`,
+`expected`, `observed`, and at least one existing screenshot or log path for
+each drill in `drills.json`. Paths are relative to that manifest. A claimed
+pass without those details and an existing evidence file is reported as
+`REJECTED`; unit tests do not count as operational drills.
+
+The six manifest IDs are `postgres_down`, `rabbitmq_down`, `writer_killed`,
+`mailpit_down`, `otp_email_blast`, and `same_load_module4`. For queue outages,
+capture queue depth and API buffer/replay behavior; for email and OTP, capture
+the relevant Mailpit delivery and `email_log` result. Run outage drills only
+against disposable local services and database state. The reporter does not
+stop services or invent outcomes: operators perform and document the drill.

@@ -398,6 +398,22 @@ class Link(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class LinkExpirySchedule(Base):
+    __tablename__ = "link_expiry_schedules"
+    __table_args__ = (Index("ix_link_expiry_schedules_due", "scheduled_for"),)
+
+    link_id: Mapped[int] = mapped_column(
+        ForeignKey("links.link_id", ondelete="CASCADE"), primary_key=True
+    )
+    deleted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    scheduled_for: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 class LinkShare(Base):
     __tablename__ = "link_shares"
     __table_args__ = (
